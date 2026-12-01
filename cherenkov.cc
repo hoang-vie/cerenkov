@@ -16,6 +16,7 @@
 #include "G4UIExecutive.hh"
 #include "G4UImanager.hh"
 #include "G4VisExecutive.hh"
+#include "G4ios.hh"
 #include "Randomize.hh"
 
 #include <chrono>
@@ -82,15 +83,21 @@ int main(int argc, char** argv) {
   }
 
   auto* uiManager = G4UImanager::GetUIpointer();
+  int exitStatus = EXIT_SUCCESS;
   if (ui) {
     uiManager->ApplyCommand("/control/execute init_vis.mac");
     ui->SessionStart();
     delete ui;
   } else if (argc >= 2) {
-    uiManager->ApplyCommand("/control/execute " + G4String(argv[1]));
+    const auto status = uiManager->ApplyCommand("/control/execute " + G4String(argv[1]));
+    if (status != 0) {
+      G4cerr << "Macro execution failed: " << argv[1]
+             << " (Geant4 UI status " << status << ")" << G4endl;
+      exitStatus = EXIT_FAILURE;
+    }
   }
 
   delete visManager;
   delete runManager;
-  return 0;
+  return CherenkovMetadata::PrimaryGenerationFailed.load() ? EXIT_FAILURE : exitStatus;
 }

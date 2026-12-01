@@ -1,9 +1,11 @@
 #include "EventAction.hh"
 #include "DetectorConstruction.hh"
 #include "RunAction.hh"
+#include "PrimaryGeneratorAction.hh"
 
 #include "G4AnalysisManager.hh"
 #include "G4Event.hh"
+#include "G4PrimaryVertex.hh"
 #include "G4ParticleDefinition.hh"
 #include "G4Run.hh"
 #include "G4RunManager.hh"
@@ -17,7 +19,20 @@
 EventAction::EventAction(RunAction* runAction)
   : fRunAction(runAction) {}
 
-void EventAction::BeginOfEventAction(const G4Event*) {
+void EventAction::BeginOfEventAction(const G4Event* event) {
+  fTimeOrigin = 0.0;
+  const auto* generator = dynamic_cast<const PrimaryGeneratorAction*>(
+      G4RunManager::GetRunManager()->GetUserPrimaryGeneratorAction());
+  if (generator && generator->GetGeneratorMode() == "CRY" &&
+      generator->GetTimeMode() == "absolute") {
+    if (const auto* vertex = event->GetPrimaryVertex()) {
+      fTimeOrigin = vertex->GetT0();
+      for (vertex = vertex->GetNext(); vertex; vertex = vertex->GetNext()) {
+        fTimeOrigin = std::min(fTimeOrigin, vertex->GetT0());
+      }
+    }
+  }
+
   fTracks.clear();
   fTrackVolumes.clear();
   fPhotons.clear();
@@ -37,6 +52,10 @@ void EventAction::BeginOfEventAction(const G4Event*) {
   fTriggerTopTimeNs = -1.0;
   fTriggerBottomTimeNs = -1.0;
   fTriggerPassed = false;
+}
+
+G4double EventAction::EventTimeNs(G4double globalTime) const {
+  return (globalTime - fTimeOrigin)/ns;
 }
 
 G4int EventAction::ResolveRootPrimary(G4int trackID) const {
@@ -72,7 +91,7 @@ TrackRecord& EventAction::RegisterTrack(const G4Track* track, G4int birthVolumeI
 
   r.birthVolumeID = birthVolumeID;
   r.vertexKE_MeV = static_cast<G4float>(track->GetVertexKineticEnergy()/MeV);
-  r.vertexTime_ns = static_cast<G4float>(track->GetGlobalTime()/ns);
+  r.vertexTime_ns = static_cast<G4float>(EventTimeNs(track->GetGlobalTime()));
   const auto vpos = track->GetVertexPosition();
   const auto vdir = track->GetVertexMomentumDirection();
   r.vertexX_mm = static_cast<G4float>(vpos.x()/mm);
@@ -94,7 +113,7 @@ void EventAction::UpdateTrackEnd(const G4Track* track, G4int endVolumeID,
   auto it = fTracks.find(track->GetTrackID());
   if (it == fTracks.end()) return;
   auto& r = it->second;
-  r.endTime_ns = static_cast<G4float>(track->GetGlobalTime()/ns);
+  r.endTime_ns = static_cast<G4float>(EventTimeNs(track->GetGlobalTime()));
   r.endProperTime_ns = static_cast<G4float>(track->GetProperTime()/ns);
   const auto pos = track->GetPosition();
   r.endX_mm = static_cast<G4float>(pos.x()/mm);
@@ -162,7 +181,7 @@ PhotonRecord& EventAction::RegisterPhoton(const G4Track* track, G4int originVolu
   // track->GetGlobalTime()/GetPosition() here would record the END of the first
   // optical step, not the photon creation state.  The caller therefore passes
   // the first-step PRE point explicitly.
-  p.birthTime_ns = static_cast<G4float>(birthGlobalTime/ns);
+  p.birthTime_ns = static_cast<G4float>(EventTimeNs(birthGlobalTime));
   p.emissionAngle_deg = static_cast<G4float>(emissionAngleDeg);
   p.emitterBeta = static_cast<G4float>(emitterBeta);
 
@@ -243,45 +262,11 @@ void EventAction::EndOfEventAction(const G4Event* event) {
   const G4double coincidence = det ? det->GetCoincidenceWindow()/ns : 100.0;
   const G4double integration = det ? det->GetScintIntegrationWindow()/ns : 100.0;
 
-  struct Pulse { G4double t=0.0; G4double e=0.0; };
-  auto buildPulses = [integration](std::vector<ScintDeposit> deps) {
-    std::vector<Pulse> pulses;
-    if (deps.empty()) return pulses;
-    std::sort(deps.begin(), deps.end(),
-              [](const ScintDeposit& a, const ScintDeposit& b){ return a.timeNs < b.timeNs; });
-    Pulse cur{deps.front().timeNs,deps.front().edepMeV};
-    for (std::size_t i=1; i<deps.size(); ++i) {
-      if (deps[i].timeNs - cur.t <= integration) cur.e += deps[i].edepMeV;
-      else {
-        pulses.push_back(cur);
-        cur = {deps[i].timeNs,deps[i].edepMeV};
-      }
-    }
-    pulses.push_back(cur);
-    return pulses;
-  };
-
-  const auto top = buildPulses(fScintTopDeposits);
-  const auto bottom = buildPulses(fScintBottomDeposits);
-  G4double bestTriggerTime = 1.0e300;
-  G4double bestDt = 1.0e300;
-  for (const auto& t : top) {
-    if (t.e < threshold) continue;
-    for (const auto& b : bottom) {
-      if (b.e < threshold) continue;
-      const G4double dt = std::abs(t.t-b.t);
-      if (dt > coincidence) continue;
-      const G4double triggerTime = std::max(t.t,b.t);
-      if (triggerTime < bestTriggerTime ||
-          (triggerTime == bestTriggerTime && dt < bestDt)) {
-        bestTriggerTime = triggerTime;
-        bestDt = dt;
-        fTriggerPassed = true;
-        fTriggerTopTimeNs = t.t;
-        fTriggerBottomTimeNs = b.t;
-      }
-    }
-  }
+  const auto decision = CherenkovTrigger::Evaluate(
+      fScintTopDeposits, fScintBottomDeposits, threshold, coincidence, integration);
+  fTriggerPassed = decision.passed;
+  fTriggerTopTimeNs = decision.topTimeNs;
+  fTriggerBottomTimeNs = decision.bottomTimeNs;
 
   const G4String outputMode = det ? det->GetOutputEventMode() : "thinAll";
   const G4bool details = (outputMode == "fullAll") || fTriggerPassed;
@@ -352,6 +337,7 @@ void EventAction::EndOfEventAction(const G4Event* event) {
     am->FillNtupleIColumn(kTriggerEvent,10,static_cast<G4int>(fSensorIncidents.size()));
     am->FillNtupleIColumn(kTriggerEvent,11,static_cast<G4int>(fDetections.size()));
     am->FillNtupleFColumn(kTriggerEvent,12,coreEdep);
+    am->FillNtupleDColumn(kTriggerEvent,13,fTimeOrigin/ns);
     am->AddNtupleRow(kTriggerEvent);
   }
 

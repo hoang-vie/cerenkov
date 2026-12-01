@@ -7,6 +7,7 @@
 
 #include "G4AccumulableManager.hh"
 #include "G4AnalysisManager.hh"
+#include "G4Exception.hh"
 #include "G4Material.hh"
 #include "G4OpticalParameters.hh"
 #include "G4Run.hh"
@@ -55,6 +56,7 @@ RunAction::RunAction() {
   am->CreateNtupleIColumn("NIncident");
   am->CreateNtupleIColumn("NDetected");
   am->CreateNtupleFColumn("EdepCoreTotal_MeV");
+  am->CreateNtupleDColumn("TimeOrigin_ns");
   am->FinishNtuple(kTriggerEvent);
 
   am->CreateNtuple("ScintDeposit", "Sparse raw scintillator step deposits for offline trigger reconstruction");
@@ -532,7 +534,11 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
                           std::to_string(run->GetRunID());
     am->SetFileName(file);
   }
-  am->OpenFile();
+  if (!am->OpenFile()) {
+    G4Exception("RunAction::BeginOfRunAction", "RootOutputOpen", FatalException,
+                "Failed to open the ROOT output file.");
+    return;
+  }
 
   const auto* gen = dynamic_cast<const PrimaryGeneratorAction*>(
       G4RunManager::GetRunManager()->GetUserPrimaryGeneratorAction());
@@ -904,6 +910,10 @@ void RunAction::EndOfRunAction(const G4Run* run) {
   // reconstructed by summing the per-worker rows above.
   if (IsMaster()) accum->Merge();
 
-  am->Write();
-  am->CloseFile();
+  const auto written = am->Write();
+  const auto closed = am->CloseFile();
+  if (!written || !closed) {
+    G4Exception("RunAction::EndOfRunAction", "RootOutputFinalize", FatalException,
+                "Failed to write or close the ROOT output file.");
+  }
 }

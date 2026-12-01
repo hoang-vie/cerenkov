@@ -12,6 +12,21 @@
 #include "G4SystemOfUnits.hh"
 PrimaryGeneratorMessenger::PrimaryGeneratorMessenger(PrimaryGeneratorAction* action)
   : fAction(action) {
+  fGeneratorDir = new G4UIdirectory("/generator/");
+  fGeneratorDir->SetGuidance("General primary generator settings.");
+
+  fDirectionCmd = new G4UIcmdWith3Vector("/generator/direction", this);
+  fDirectionCmd->SetParameterName("x", "y", "z", false);
+  fDirectionCmd->SetRange("x != 0 || y != 0 || z != 0");
+  fDirectionCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
+
+  fPolarizationCmd = new G4UIcmdWith3Vector("/generator/polarization", this);
+  fPolarizationCmd->SetParameterName("x", "y", "z", false);
+  fPolarizationCmd->SetRange("x != 0 || y != 0 || z != 0");
+  fPolarizationCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
+
+  if (!fAction) return;  // Master-side vector validation only.
+
   fCRYDir = new G4UIdirectory("/CRY/");
   fCRYDir->SetGuidance("CRY configuration.");
 
@@ -27,9 +42,6 @@ PrimaryGeneratorMessenger::PrimaryGeneratorMessenger(PrimaryGeneratorAction* act
   fTimeModeCmd = new G4UIcmdWithAString("/CRY/timeMode", this);
   fTimeModeCmd->SetCandidates("relative absolute zero");
   fTimeModeCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-
-  fGeneratorDir = new G4UIdirectory("/generator/");
-  fGeneratorDir->SetGuidance("General primary generator settings.");
 
   fModeCmd = new G4UIcmdWithAString("/generator/mode", this);
   fModeCmd->SetCandidates("CRY Gun");
@@ -49,12 +61,6 @@ PrimaryGeneratorMessenger::PrimaryGeneratorMessenger(PrimaryGeneratorAction* act
   fPositionCmd->SetUnitCategory("Length");
   fPositionCmd->SetDefaultUnit("mm");
   fPositionCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-
-  fDirectionCmd = new G4UIcmdWith3Vector("/generator/direction", this);
-  fDirectionCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-
-  fPolarizationCmd = new G4UIcmdWith3Vector("/generator/polarization", this);
-  fPolarizationCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
 
   fGunTimeCmd = new G4UIcmdWithADoubleAndUnit("/generator/time", this);
   fGunTimeCmd->SetUnitCategory("Time");
@@ -83,6 +89,7 @@ PrimaryGeneratorMessenger::~PrimaryGeneratorMessenger() {
 }
 
 void PrimaryGeneratorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
+  if (!fAction) return;
   if (command == fInputCmd) {
     fAction->InputCRY();
     fCRYInput += value;
@@ -91,7 +98,7 @@ void PrimaryGeneratorMessenger::SetNewValue(G4UIcommand* command, G4String value
     fAction->UpdateCRY(&fCRYInput);
     fCRYInput.clear();
   } else if (command == fFileCmd) {
-    fAction->CRYFromFile(value);
+    if (fAction->CRYFromFile(value)) fCRYInput.clear();
   } else if (command == fTimeModeCmd) {
     fAction->SetTimeMode(value);
   } else if (command == fModeCmd) {

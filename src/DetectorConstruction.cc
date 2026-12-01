@@ -24,7 +24,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <iomanip>
 #include <limits>
 #include <set>
@@ -34,6 +36,20 @@
 #ifndef OPTICAL_DATA_DIR
 #define OPTICAL_DATA_DIR "../data"
 #endif
+
+namespace {
+constexpr G4double kInsideTyvekClearance = 1.0*um;
+constexpr G4double kTyvekHolePadding = 1.0*nm;
+constexpr G4double kAutoFillTolerance = 1e-12*mm;
+
+G4int AutoFillCount(G4double halfExtent, G4double margin, G4double footprint,
+                    G4double gap) {
+  const auto remaining = 2.0*(halfExtent - margin) - footprint;
+  if (remaining < -kAutoFillTolerance) return 0;
+  return 1 + static_cast<G4int>(std::floor((remaining + kAutoFillTolerance) /
+                                          (footprint + gap)));
+}
+}
 
 DetectorConstruction::DetectorConstruction() {
   fCoreHalf = G4ThreeVector(50.0*mm, 50.0*mm, 50.0*mm);
@@ -61,6 +77,7 @@ DetectorConstruction::~DetectorConstruction() {
 }
 
 G4String DetectorConstruction::DataPath(const G4String& fileName) const {
+  if (std::filesystem::path(fileName.c_str()).is_absolute()) return fileName;
   return G4String(OPTICAL_DATA_DIR) + "/" + fileName;
 }
 
@@ -68,18 +85,20 @@ void DetectorConstruction::ReadOpticalData(const G4String& filename,
                                            std::vector<G4double>& photonEnergies,
                                            std::vector<G4double>& properties,
                                            G4bool unitInterval) {
-  std::ifstream file(filename);
+  std::ifstream file(filename, std::ios::binary);
   if (!file.is_open()) {
     G4Exception("DetectorConstruction::ReadOpticalData", "FileOpenError",
                 FatalException, ("Cannot open optical data file: " + filename).c_str());
   }
 
-  struct DataPoint { G4double wavelengthNm; G4double energy; G4double value; };
+  std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  std::istringstream input(bytes);
+  struct DataPoint { G4double energy; G4double value; };
   std::vector<DataPoint> data;
   std::set<G4double> wavelengths;
   G4String line;
   G4int lineNo = 0;
-  while (std::getline(file, line)) {
+  while (std::getline(input, line)) {
     ++lineNo;
     const auto first = line.find_first_not_of(" \t\r\n");
     if (first == G4String::npos || line[first] == '#') continue;
@@ -119,9 +138,7 @@ void DetectorConstruction::ReadOpticalData(const G4String& filename,
                   ("Duplicate wavelength in " + filename +
                    " at line " + std::to_string(lineNo)).c_str());
     }
-    data.push_back({wavelength,
-                    (1239.84193 * eV * nm) / (wavelength * nm),
-                    value});
+    data.push_back({(1239.84193 * eV * nm) / (wavelength * nm), value});
   }
 
   if (data.size() < 2) {
@@ -140,40 +157,16 @@ void DetectorConstruction::ReadOpticalData(const G4String& filename,
     photonEnergies.push_back(point.energy);
     properties.push_back(point.value);
   }
+  fLoadedOpticalData[filename] = {std::move(bytes), {*wavelengths.begin(), *wavelengths.rbegin()}};
 }
 
 std::pair<G4double,G4double>
 DetectorConstruction::GetDatasetWavelengthRange(const G4String& dataset) const {
-  G4String path = dataset;
-  std::ifstream direct(path);
-  if (!direct.is_open()) {
-    direct.clear();
-    path = DataPath(dataset);
-    direct.open(path);
-  }
-  if (!direct.is_open()) {
-    G4Exception("DetectorConstruction::GetDatasetWavelengthRange", "FileOpenError",
-                FatalException, ("Cannot open optical data file: " + dataset).c_str());
-  }
-
-  G4double minNm = std::numeric_limits<G4double>::infinity();
-  G4double maxNm = -std::numeric_limits<G4double>::infinity();
-  G4String line;
-  while (std::getline(direct, line)) {
-    const auto first = line.find_first_not_of(" \t\r\n");
-    if (first == G4String::npos || line[first] == '#') continue;
-    std::istringstream iss(line);
-    G4double wavelength = 0.0, value = 0.0;
-    if (!(iss >> wavelength >> value) || !std::isfinite(wavelength) ||
-        wavelength <= 0.0) continue;
-    minNm = std::min(minNm, wavelength);
-    maxNm = std::max(maxNm, wavelength);
-  }
-  if (!std::isfinite(minNm) || !std::isfinite(maxNm)) {
-    G4Exception("DetectorConstruction::GetDatasetWavelengthRange", "NoValidData",
-                FatalException, ("No valid wavelengths in: " + dataset).c_str());
-  }
-  return {minNm, maxNm};
+  const auto loaded = fLoadedOpticalData.find(DataPath(dataset));
+  if (loaded != fLoadedOpticalData.end()) return loaded->second.wavelengthRange;
+  G4Exception("DetectorConstruction::GetDatasetWavelengthRange", "DatasetNotLoaded",
+              FatalException, ("Optical dataset was not loaded: " + dataset).c_str());
+  return {-1.0, -1.0};
 }
 
 
@@ -196,23 +189,18 @@ G4String DetectorConstruction::GetOpticalDataFingerprint() const {
   };
 
   for (const auto& dataset : datasets) {
+    if (dataset == fTyvekDataset && fTyvekThickness == 0.0) continue;
     for (const char c : dataset) mixByte(static_cast<unsigned char>(c));
     mixByte(0xff);
 
-    G4String path = dataset;
-    std::ifstream in(path, std::ios::binary);
-    if (!in.is_open()) {
-      in.clear();
-      path = DataPath(dataset);
-      in.open(path, std::ios::binary);
-    }
-    if (!in.is_open()) {
+    const auto loaded = fLoadedOpticalData.find(DataPath(dataset));
+    if (loaded == fLoadedOpticalData.end()) {
       G4Exception("DetectorConstruction::GetOpticalDataFingerprint",
-                  "FileOpenError", FatalException,
-                  ("Cannot open optical data file: " + dataset).c_str());
+                  "DatasetNotLoaded", FatalException,
+                  ("Optical dataset was not loaded: " + dataset).c_str());
+      return {};
     }
-    char c = 0;
-    while (in.get(c)) mixByte(static_cast<unsigned char>(c));
+    for (const char c : loaded->second.bytes) mixByte(static_cast<unsigned char>(c));
     mixByte(0x00);
   }
 
@@ -765,12 +753,10 @@ DetectorConstruction::BuildPlaneCoordinates(G4int face,
   G4double pitchV = p.pitchV;
 
   if (p.autoFill) {
-    const G4double usableU = std::max(0.0, 2.0*halfU - 2.0*p.marginU);
-    const G4double usableV = std::max(0.0, 2.0*halfV - 2.0*p.marginV);
     pitchU = footprintU + p.gapU;
     pitchV = footprintV + p.gapV;
-    nU = pitchU > 0.0 ? static_cast<G4int>(std::floor((usableU + p.gapU) / pitchU)) : 0;
-    nV = pitchV > 0.0 ? static_cast<G4int>(std::floor((usableV + p.gapV) / pitchV)) : 0;
+    nU = AutoFillCount(halfU, p.marginU, footprintU, p.gapU);
+    nV = AutoFillCount(halfV, p.marginV, footprintV, p.gapV);
   }
 
   if (nU <= 0 || nV <= 0) return coords;
@@ -817,6 +803,8 @@ void DetectorConstruction::ValidateConfiguration() const {
     if (fTyvekHoleSize.x() + 1e-12*mm < std::max(fReadoutSize.x(), fCouplingSize.x()) ||
         fTyvekHoleSize.y() + 1e-12*mm < std::max(fReadoutSize.y(), fCouplingSize.y()))
       fatal("TyvekHoleTooSmall", "Tyvek hole must be at least as large as the readout/coupling footprint in X and Y.");
+    if (fTyvekConfig == "Inside" && fTyvekThickness <= kInsideTyvekClearance)
+      fatal("InsideTyvekTooThin", "Inside Tyvek thickness must exceed its 1 um clearance.");
     if (fTyvekConfig == "Inside" &&
         (fTyvekThickness >= fCoreHalf.x() || fTyvekThickness >= fCoreHalf.y() || fTyvekThickness >= fCoreHalf.z()))
       fatal("TyvekTooThick", "Inside Tyvek thickness must be smaller than every core half-dimension.");
@@ -837,9 +825,8 @@ void DetectorConstruction::ValidateConfiguration() const {
     else { halfU=hx; halfV=hz; }
 
     if (cfg.autoFill) {
-      const G4double usableU = 2.0*halfU - 2.0*cfg.marginU;
-      const G4double usableV = 2.0*halfV - 2.0*cfg.marginV;
-      if (usableU + 1e-12*mm < footprintU || usableV + 1e-12*mm < footprintV) {
+      if (AutoFillCount(halfU, cfg.marginU, footprintU, cfg.gapU) == 0 ||
+          AutoFillCount(halfV, cfg.marginV, footprintV, cfg.gapV) == 0) {
         fatal("AutoFillNoElement", std::string("AutoFill on face ") + FaceName(face) +
               " cannot fit even one readout element with the requested margins.");
       }
@@ -899,13 +886,20 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
   const G4double hz = fCoreHalf.z();
   const G4double tShell = fUseOuterShell ? fOuterShellThickness : 0.0;
   const G4double tTyv = std::max(0.0, fTyvekThickness);
+  const G4bool insideTyvek = fTyvekConfig == "Inside";
+  const G4double tyvekClearance = insideTyvek ? kInsideTyvekClearance : 0.0;
   const G4double tGel = fCouplingSize.z();
   const G4double tSensor = fReadoutSize.z();
 
   const G4double maxReach = std::max({hx, hy, hz}) + tShell + tTyv + tGel + tSensor;
-  const G4double worldSize = 3.0*maxReach + fScintGap + fScintSize.y() + fSourceDist + 100.0*mm;
+  constexpr G4double worldMargin = 100.0*mm;
+  const G4double defaultWorldHalf = 3.0*maxReach + fScintGap +
+      fScintSize.y() + fSourceDist + worldMargin;
+  const G4double worldHalfX = std::max(defaultWorldHalf, 0.5*fScintSize.x() + worldMargin);
+  const G4double worldHalfY = std::max(defaultWorldHalf, GetGunPosY() + worldMargin);
+  const G4double worldHalfZ = std::max(defaultWorldHalf, 0.5*fScintSize.z() + worldMargin);
 
-  auto* solidWorld = new G4Box("World", worldSize, worldSize, worldSize);
+  auto* solidWorld = new G4Box("World", worldHalfX, worldHalfY, worldHalfZ);
   fLogicWorld = new G4LogicalVolume(solidWorld, fAir, "World");
   RegisterVolume(fLogicWorld, 2, "World");
   fLogicWorld->SetVisAttributes(G4VisAttributes::GetInvisible());
@@ -953,9 +947,9 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
   G4OpticalSurface* tyvekSurface = nullptr;
   if (tTyv > 0.0) {
     G4ThreeVector tyvIn, tyvOut;
-    if (fTyvekConfig == "Inside") {
+    if (insideTyvek) {
       tyvIn  = G4ThreeVector(hx-tTyv, hy-tTyv, hz-tTyv);
-      tyvOut = G4ThreeVector(hx-1.0*um, hy-1.0*um, hz-1.0*um);
+      tyvOut = G4ThreeVector(hx-tyvekClearance, hy-tyvekClearance, hz-tyvekClearance);
     } else {
       tyvIn  = G4ThreeVector(hx+tShell, hy+tShell, hz+tShell);
       tyvOut = G4ThreeVector(hx+tShell+tTyv, hy+tShell+tTyv, hz+tShell+tTyv);
@@ -965,8 +959,11 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
         "TyvekShellBase",
         new G4Box("TyvekOuter", tyvOut.x(), tyvOut.y(), tyvOut.z()),
         new G4Box("TyvekInner", tyvIn.x(), tyvIn.y(), tyvIn.z()));
+    // Span the intended face slab with a small margin for the Boolean subtraction.
+    // A long cutter can otherwise remove Tyvek from a neighboring face near an edge.
     punchHole = new G4Box("ReadoutHole", 0.5*fTyvekHoleSize.x(),
-                          0.5*fTyvekHoleSize.y(), tTyv+5.0*mm);
+                          0.5*fTyvekHoleSize.y(),
+                          0.5*(tTyv-tyvekClearance) + kTyvekHolePadding);
 
     tyvekSurface = new G4OpticalSurface("TyvekSurface");
     tyvekSurface->SetType(dielectric_metal);
@@ -1024,8 +1021,8 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
     else hAxis = hy;
 
     const G4double surfaceDistance = hAxis + tShell;
-    const G4double tyvekCenter = (fTyvekConfig == "Inside")
-        ? hAxis - 0.5*tTyv : hAxis + tShell + 0.5*tTyv;
+    const G4double tyvekCenter = insideTyvek
+        ? hAxis - 0.5*(tTyv + tyvekClearance) : surfaceDistance + 0.5*tTyv;
 
     const auto& cfg = fPlanes[face];
     std::vector<G4double> uniqueU;
@@ -1103,7 +1100,7 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
     }
     fLogicTyvek = new G4LogicalVolume(tyvekSolid, fDummyTyvekMat, "TyvekLogic");
     RegisterVolume(fLogicTyvek, 7, "Tyvek");
-    G4LogicalVolume* mother = (fTyvekConfig == "Inside") ? fLogicCore : fLogicWorld;
+    G4LogicalVolume* mother = insideTyvek ? fLogicCore : fLogicWorld;
     new G4PVPlacement(nullptr, G4ThreeVector(), fLogicTyvek,
                       "TyvekPhysical", mother, false, 0, fCheckOverlaps);
     new G4LogicalSkinSurface("TyvekSkin", fLogicTyvek, tyvekSurface);
@@ -1226,7 +1223,8 @@ void DetectorConstruction::SetCouplingFile(G4String filepath) {
   }
 
   std::vector<G4double> e, n;
-  ReadOpticalData(filepath, e, n);
+  const auto resolved = std::filesystem::absolute(std::filesystem::path(filepath.c_str())).string();
+  ReadOpticalData(resolved, e, n);
   std::vector<G4double> ae, al;
   ReadOpticalData(DataPath(profile->absDataset), ae, al);
   for (auto& x : al) x *= profile->absLengthUnit;
@@ -1234,7 +1232,7 @@ void DetectorConstruction::SetCouplingFile(G4String filepath) {
   auto* mpt = new G4MaterialPropertiesTable();
   mpt->AddProperty("RINDEX", e, n);
   mpt->AddProperty("ABSLENGTH", ae, al);
-  profile->rindexDataset = filepath;
+  profile->rindexDataset = resolved;
   profile->rindexStatus = "RuntimeOverride_via_legacy_couplingFile";
   profile->material->SetMaterialPropertiesTable(mpt);
   fCouplingMat = profile->material;

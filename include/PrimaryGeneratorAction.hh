@@ -26,7 +26,7 @@ public:
 
   void InputCRY();
   void UpdateCRY(std::string* input);
-  void CRYFromFile(G4String fileName);
+  bool CRYFromFile(G4String fileName);
   void SetTimeMode(const G4String& mode);
 
   void SetGeneratorMode(const G4String& mode);

@@ -23,7 +23,7 @@ All ntuples belong to one simulation run. Use IDs for joins; do not rely on ROOT
 - **Double** — double-precision branch (`CreateNtupleDColumn`).
 - **String** — string column; inspect backend representation before binding manually in ROOT C++.
 
-## `TriggerEvent` — 13 branches
+## `TriggerEvent` — 14 branches
 
 Thin event and trigger summary.
 
@@ -42,6 +42,10 @@ Thin event and trigger summary.
 | 10 | `NIncident` | Int | Readout-incident count for the event. |
 | 11 | `NDetected` | Int | Detected-signal count for the event. |
 | 12 | `EdepCoreTotal_MeV` | Float | Total deposited energy in the Core for the event. |
+| 13 | `TimeOrigin_ns` | Double | Earliest primary vertex time in CRY absolute mode, otherwise zero. Missing in legacy files. |
+
+In new CRY absolute files, add this origin to valid event timestamps after joining on `(RunID, EventID)`. This includes `CoreBoundaryCrossing.Time_ns`. Within-event time differences use the stored offsets directly. The CRY absolute clock is worker-local. Missing times and proper-time durations do not use the origin.
+
 
 ## `ScintDeposit` — 6 branches
 

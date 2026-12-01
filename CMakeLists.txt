@@ -69,6 +69,7 @@ configure_file(
 )
 
 include(ExternalProject)
+find_program(CRY_MAKE NAMES gmake make REQUIRED)
 ExternalProject_Add(
   CRY-1.7
   URL https://nuclear.llnl.gov/simulation/cry_v1.7.tar.gz
@@ -76,6 +77,8 @@ ExternalProject_Add(
   CONFIGURE_COMMAND ""
   INSTALL_COMMAND ""
   BUILD_IN_SOURCE 1
+  # CRY 1.7 lacks a dependency between its library and test targets.
+  BUILD_COMMAND "${CRY_MAKE}" -j1
   TEST_AFTER_INSTALL 1
 )
 ExternalProject_Get_Property(CRY-1.7 source_dir)

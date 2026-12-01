@@ -17,9 +17,9 @@
 
 # Coupling/readout element and six-face layout.
 /detector/couplingProfile PDMS_Generic
-/detector/couplingSize 25 25 1 mm
-/detector/readoutSize 25 25 0.5 mm
-/detector/tyvekHoleSize 25 25 1 mm
+/detector/couplingSize 3 3 1 mm
+/detector/readoutSize 3 3 0.5 mm
+/detector/tyvekHoleSize 3 3 1 mm
 /readout/uniformGrid 2 2 25 25
 /detector/sensorMode DirectSiPM
 
@@ -47,4 +47,4 @@
 /generator/time 0 ns
 /generator/useAutoY true
 
-/run/beamOn 100
+/run/beamOn 10

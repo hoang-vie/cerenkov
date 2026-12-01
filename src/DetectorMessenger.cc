@@ -1,6 +1,7 @@
 #include "DetectorMessenger.hh"
 #include "DetectorConstruction.hh"
 
+#include "G4Exception.hh"
 #include "G4RunManager.hh"
 #include "G4LogicalBorderSurface.hh"
 #include "G4LogicalSkinSurface.hh"
@@ -15,15 +16,23 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
+#include <optional>
 #include <sstream>
 
 namespace {
-G4bool ParseBoolToken(G4String token, G4bool fallback) {
+std::optional<G4bool> ParseBoolToken(G4String token) {
   std::transform(token.begin(), token.end(), token.begin(),
                  [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
   if (token == "1" || token == "true" || token == "on" || token == "yes") return true;
   if (token == "0" || token == "false" || token == "off" || token == "no") return false;
-  return fallback;
+  return std::nullopt;
+}
+
+void FailCommand(G4UIcommand* command, const char* message) {
+  G4ExceptionDescription description;
+  description << message;
+  command->CommandFailed(description);
 }
 }
 
@@ -278,9 +287,6 @@ G4bool DetectorMessenger::GeometryChangeAllowed() const {
   const auto state = G4StateManager::GetStateManager()->GetCurrentState();
   if (state == G4State_PreInit) return true;
   if (state == G4State_Idle && G4Threading::IsMultithreadedApplication()) {
-    G4Exception("DetectorMessenger", "DynamicGeometryMT", JustWarning,
-      "Geometry changes at Idle are disabled in multi-threaded mode. "
-      "Set geometry/readout commands before /run/initialize or start a new process.");
     return false;
   }
   return state == G4State_Idle;
@@ -311,7 +317,10 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
       command == fCouplingProfileCmd || command == fSensorModeCmd || command == fUniformGridCmd ||
       command == fPlaneGridCmd || command == fPlaneAutoCmd;
 
-  if (geometryCommand && !GeometryChangeAllowed()) return;
+  if (geometryCommand && !GeometryChangeAllowed()) {
+    FailCommand(command, "Set geometry/readout commands before /run/initialize in multi-threaded mode.");
+    return;
+  }
 
   // Material-property mutation after initialization is allowed only in a
   // sequential Idle session.  In MT production, shared material tables and
@@ -321,9 +330,7 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
        command == fPmmaAbsFileCmd) &&
       G4StateManager::GetStateManager()->GetCurrentState() == G4State_Idle &&
       G4Threading::IsMultithreadedApplication()) {
-    G4Exception("DetectorMessenger", "DynamicMaterialMT", JustWarning,
-      "Changing optical material tables at Idle is disabled in multi-threaded mode. "
-      "Set the override before /run/initialize or start a new process.");
+    FailCommand(command, "Set optical table overrides before /run/initialize in multi-threaded mode.");
     return;
   }
 
@@ -351,39 +358,55 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
   else if (command == fPmmaAbsFileCmd) fDetector->SetPmmaAbsFile(value);
   else if (command == fSensorModeCmd) fDetector->SetSensorMode(value);
   else if (command == fUniformGridCmd) {
-    std::istringstream iss(value);
-    G4int nU=0, nV=0; G4double pU=0, pV=0;
-    if (iss >> nU >> nV >> pU >> pV) fDetector->SetUniformGrid(nU,nV,pU*mm,pV*mm);
-    else G4Exception("DetectorMessenger", "BadUniformGrid", JustWarning,
-                     "Use: /readout/uniformGrid nU nV pitchU_mm pitchV_mm");
+    std::istringstream input(value);
+    G4int nU = 0, nV = 0;
+    G4double pitchU = 0, pitchV = 0;
+    G4String extra;
+    if (!(input >> nU >> nV >> pitchU >> pitchV) || (input >> extra) ||
+        nU < 0 || nV < 0 || pitchU < 0 || pitchV < 0) {
+      FailCommand(command, "Use: /readout/uniformGrid nU nV pitchU_mm pitchV_mm (all nonnegative).");
+      return;
+    }
+    fDetector->SetUniformGrid(nU, nV, pitchU*mm, pitchV*mm);
   }
   else if (command == fPlaneGridCmd) {
-    std::istringstream iss(value);
-    G4String faceToken, enabledToken;
-    G4int nU=0, nV=0; G4double pU=0,pV=0,oU=0,oV=0;
-    if (iss >> faceToken >> enabledToken >> nU >> nV >> pU >> pV >> oU >> oV) {
-      const G4int face = fDetector->ParseFace(faceToken);
-      if (face >= 0) fDetector->SetPlaneGrid(face, ParseBoolToken(enabledToken,true),
-                                             nU,nV,pU*mm,pV*mm,oU*mm,oV*mm);
-      else G4Exception("DetectorMessenger","BadFace",JustWarning,"Face must be +X -X +Z -Z +Y or -Y.");
-    } else {
-      G4Exception("DetectorMessenger","BadPlaneGrid",JustWarning,
-                  "Use: /readout/planeGrid face enabled nU nV pitchU_mm pitchV_mm offsetU_mm offsetV_mm");
+    std::istringstream input(value);
+    G4String faceToken, enabledToken, extra;
+    G4int nU = 0, nV = 0;
+    G4double pitchU = 0, pitchV = 0, offsetU = 0, offsetV = 0;
+    if (!(input >> faceToken >> enabledToken >> nU >> nV >> pitchU >> pitchV >> offsetU >> offsetV) ||
+        (input >> extra) || nU < 0 || nV < 0 || pitchU < 0 || pitchV < 0) {
+      FailCommand(command, "Use: /readout/planeGrid face enabled nU nV pitchU_mm pitchV_mm offsetU_mm offsetV_mm.");
+      return;
     }
+    const auto face = fDetector->ParseFace(faceToken);
+    const auto enabled = ParseBoolToken(enabledToken);
+    if (face < 0 || !enabled.has_value()) {
+      FailCommand(command, "Invalid readout face or enabled flag. Use a face such as +X and true or false.");
+      return;
+    }
+    if (*enabled && (nU == 0 || nV == 0)) {
+      FailCommand(command, "An enabled planeGrid must have positive nU and nV.");
+      return;
+    }
+    fDetector->SetPlaneGrid(face, *enabled, nU, nV, pitchU*mm, pitchV*mm, offsetU*mm, offsetV*mm);
   }
   else if (command == fPlaneAutoCmd) {
-    std::istringstream iss(value);
-    G4String faceToken, enabledToken;
-    G4double gU=0,gV=0,mU=0,mV=0;
-    if (iss >> faceToken >> enabledToken >> gU >> gV >> mU >> mV) {
-      const G4int face = fDetector->ParseFace(faceToken);
-      if (face >= 0) fDetector->SetPlaneAutoFill(face, ParseBoolToken(enabledToken,true),
-                                                 gU*mm,gV*mm,mU*mm,mV*mm);
-      else G4Exception("DetectorMessenger","BadFace",JustWarning,"Face must be +X -X +Z -Z +Y or -Y.");
-    } else {
-      G4Exception("DetectorMessenger","BadPlaneAuto",JustWarning,
-                  "Use: /readout/planeAuto face enabled gapU_mm gapV_mm marginU_mm marginV_mm");
+    std::istringstream input(value);
+    G4String faceToken, enabledToken, extra;
+    G4double gapU = 0, gapV = 0, marginU = 0, marginV = 0;
+    if (!(input >> faceToken >> enabledToken >> gapU >> gapV >> marginU >> marginV) ||
+        (input >> extra) || gapU < 0 || gapV < 0 || marginU < 0 || marginV < 0) {
+      FailCommand(command, "Use: /readout/planeAuto face enabled gapU_mm gapV_mm marginU_mm marginV_mm.");
+      return;
     }
+    const auto face = fDetector->ParseFace(faceToken);
+    const auto enabled = ParseBoolToken(enabledToken);
+    if (face < 0 || !enabled.has_value()) {
+      FailCommand(command, "Invalid readout face or enabled flag. Use a face such as +X and true or false.");
+      return;
+    }
+    fDetector->SetPlaneAutoFill(face, *enabled, gapU*mm, gapV*mm, marginU*mm, marginV*mm);
   }
   else if (command == fCouplingFileCmd) fDetector->SetCouplingFile(value);
   else if (command == fScintThresholdCmd) fDetector->SetScintThreshold(fScintThresholdCmd->GetNewDoubleValue(value));
@@ -396,7 +419,16 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
   else if (command == fCoreBoundaryDetailCmd) fDetector->SetCoreBoundaryDetail(value);
   else if (command == fBoundaryDebugCmd) fDetector->SetBoundaryDebug(fBoundaryDebugCmd->GetNewBoolValue(value));
   else if (command == fMaxBouncesCmd) fDetector->SetMaxOpticalBounces(fMaxBouncesCmd->GetNewIntValue(value));
-  else if (command == fFileNameCmd) fDetector->SetOutputFileName(value);
+  else if (command == fFileNameCmd) {
+    const auto parent = std::filesystem::path(value.c_str()).parent_path();
+    std::error_code error;
+    if (!parent.empty() && !std::filesystem::is_directory(parent, error)) {
+      const auto message = "ROOT output directory is missing or is not a directory: " + parent.string();
+      FailCommand(command, message.c_str());
+      return;
+    }
+    fDetector->SetOutputFileName(value);
+  }
   else if (command == fCompressionCmd) fDetector->SetCompressionLevel(fCompressionCmd->GetNewIntValue(value));
 
   if (geometryCommand) GeometryChanged();
