@@ -233,16 +233,17 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
   auto* photon = fEventAction->GetPhoton(track->GetTrackID());
   if (!photon) return;
 
-  const bool pmmaStep =
-      preLV == fAcrylicLV || postLV == fAcrylicLV ||
-      (fDetector->GetCoreMaterialName() == "Acrylic" &&
-       (preLV == fCoreLV || postLV == fCoreLV));
+  // The step length belongs to the pre-step material. At a boundary,
+  // the post-step volume can be a candidate that the photon never enters.
+  const bool traversedPmma = step->GetStepLength() > 0.0 && preLV &&
+      (preLV == fAcrylicLV ||
+       (preLV == fCoreLV && fDetector->GetCoreMaterialName() == "Acrylic"));
 
   // Numerical-only tolerance for wavelength reconstructed from photon energy.
   // Does not extend the measured optical-data validity range.
   constexpr G4double kOpticalRangeNumericalTolNm = 1e-6;
 
-  if (pmmaStep && std::isfinite(wavelengthNm) &&
+  if (traversedPmma && std::isfinite(wavelengthNm) &&
       (wavelengthNm < fAcrylicAbsMinNm - kOpticalRangeNumericalTolNm ||
       wavelengthNm > fAcrylicAbsMaxNm + kOpticalRangeNumericalTolNm)) {
     photon->acrylicAbsOutOfRange = 1;

@@ -19,6 +19,11 @@ interactive session with a visualization-enabled Geant4.
 4. Use `/run/beamOn N` to transport events. Output is named
    `<fileName>_run<id>.root`. Create the output parent directory first.
 
+In a multithreaded build, `/run/numberOfThreads` defaults to 2 in this
+application. `/process/optical/processActivation` takes a process name and
+a Boolean. Cerenkov, OpAbsorption, OpRayleigh and OpBoundary are enabled by
+default. Scintillation, OpMieHG, OpWLS and OpWLS2 are disabled.
+
 Use explicit units on Geant4 commands that accept them. Detector sizes are
 **full** dimensions. The readout layout commands instead take bare millimeter
 numbers by design. Gun direction and polarization are dimensionless, nonzero
@@ -60,7 +65,7 @@ before initialization. `/detector/waterRayleighFile` and
   Setting `/generator/position` disables auto-Y. Put
   `/generator/useAutoY true` after the position command to enable it again.
   `/generator/polarization` defaults to `1 0 0` for optical-photon use.
-- `/CRY/timeMode relative` is the default and uses the first primary in the
+- `/CRY/timeMode relative` is the default and uses the earliest primary in the
   shower as the time origin. `absolute` retains the worker's CRY clock and
   records a double-precision event origin in `TriggerEvent.TimeOrigin_ns`.
   `zero` starts all primaries at time zero.
