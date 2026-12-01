@@ -5,6 +5,7 @@
 
 namespace CherenkovMetadata {
 inline std::atomic<long> InitialSeed{0};
+inline std::atomic<bool> PrimaryGenerationFailed{false};
 }
 
 #endif

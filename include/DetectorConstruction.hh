@@ -214,6 +214,12 @@ private:
   void RegisterMaterialProfile(const MaterialProfile& profile);
   MaterialProfile* FindMaterialProfile(const G4String& profileName);
   void ApplyMaterialProfileOptics(MaterialProfile& profile);
+  struct LoadedOpticalData {
+    std::string bytes;
+    std::pair<G4double, G4double> wavelengthRange;
+  };
+  std::map<G4String, LoadedOpticalData> fLoadedOpticalData;
+
   void ReadOpticalData(const G4String& filename,
                        std::vector<G4double>& x,
                        std::vector<G4double>& y,

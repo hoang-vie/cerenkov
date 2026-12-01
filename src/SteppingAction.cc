@@ -162,12 +162,12 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
     if (preLV == fScintTLV && step->GetTotalEnergyDeposit() > 0.) {
       fEventAction->AddScintTop(track->GetTrackID(),
                                 step->GetTotalEnergyDeposit()/MeV,
-                                pre->GetGlobalTime()/ns);
+                                fEventAction->EventTimeNs(pre->GetGlobalTime()));
     }
     if (preLV == fScintBLV && step->GetTotalEnergyDeposit() > 0.) {
       fEventAction->AddScintBottom(track->GetTrackID(),
                                    step->GetTotalEnergyDeposit()/MeV,
-                                   pre->GetGlobalTime()/ns);
+                                   fEventAction->EventTimeNs(pre->GetGlobalTime()));
     }
 
     if (preLV != fCoreLV && postLV == fCoreLV) {
@@ -267,7 +267,7 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
         debug.postVolumeID = postVolumeID;
         debug.boundaryStatus = -1001;
         debug.boundaryStatusName = "FirstRayleighScatter";
-        debug.time_ns = static_cast<G4float>(post->GetGlobalTime()/ns);
+        debug.time_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
         debug.x_mm = static_cast<G4float>(post->GetPosition().x()/mm);
         debug.y_mm = static_cast<G4float>(post->GetPosition().y()/mm);
         debug.z_mm = static_cast<G4float>(post->GetPosition().z()/mm);
@@ -307,7 +307,7 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
       debug.postVolumeID = postVolumeID;
       debug.boundaryStatus = static_cast<G4int>(boundaryStatus);
       debug.boundaryStatusName = BoundaryStatusName(boundaryStatus);
-      debug.time_ns = static_cast<G4float>(post->GetGlobalTime()/ns);
+      debug.time_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
       debug.x_mm = static_cast<G4float>(post->GetPosition().x()/mm);
       debug.y_mm = static_cast<G4float>(post->GetPosition().y()/mm);
       debug.z_mm = static_cast<G4float>(post->GetPosition().z()/mm);
@@ -340,7 +340,7 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
 
     if (preLV == fCoreLV && !photon->reachedCoreWall) {
       photon->reachedCoreWall = 1;
-      photon->firstWallTime_ns = static_cast<G4float>(post->GetGlobalTime()/ns);
+      photon->firstWallTime_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
       photon->firstWallX_mm = static_cast<G4float>(post->GetPosition().x()/mm);
       photon->firstWallY_mm = static_cast<G4float>(post->GetPosition().y()/mm);
       photon->firstWallZ_mm = static_cast<G4float>(post->GetPosition().z()/mm);
@@ -377,7 +377,7 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
       crossing.cosThetaNormal = static_cast<G4float>(std::clamp(
           postDir.dot(fDetector->GetFaceNormal(crossing.faceID)), -1.0, 1.0));
       crossing.wavelength_nm = static_cast<G4float>(WavelengthNm(post));
-      crossing.time_ns = static_cast<G4float>(post->GetGlobalTime()/ns);
+      crossing.time_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
 
       if (fDetector->GetCoreBoundaryDetail() == "phaseSpace") {
         const auto postPol = post->GetPolarization();
@@ -395,15 +395,18 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
     if (candidateExtraction && IsTransmissionStatus(boundaryStatus) &&
         !photon->extractedToReadout) {
       photon->extractedToReadout = 1;
-      photon->extractionTime_ns = static_cast<G4float>(post->GetGlobalTime()/ns);
+      photon->extractionTime_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
     }
 
-    if (preLV == fCouplingLV && postLV == fSensorLV && postPV) {
+    // Geant4 returns before processing an optical interaction on these
+    // tolerance steps. A candidate sensor in the post volume is not an arrival.
+    if (boundaryStatus != StepTooSmall &&
+        preLV == fCouplingLV && postLV == fSensorLV && postPV) {
       SensorIncidentRecord incident;
       incident.photonID = track->GetTrackID();
       incident.channelID = postPV->GetCopyNo();
       incident.wavelength_nm = static_cast<G4float>(wavelengthNm);
-      incident.time_ns = static_cast<G4float>(post->GetGlobalTime()/ns);
+      incident.time_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
 
       const auto* touchable = post->GetTouchable();
       if (touchable && touchable->GetHistory()) {
@@ -460,11 +463,11 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
       DetectionRecord detection;
       detection.photonID = track->GetTrackID();
       detection.channelID = postPV->GetCopyNo();
-      detection.time_ns = static_cast<G4float>(post->GetGlobalTime()/ns);
+      detection.time_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
       fEventAction->AddDetection(detection);
       photon->endReason = 1;
       photon->endVolumeID = postVolumeID;
-      photon->endTime_ns = static_cast<G4float>(post->GetGlobalTime()/ns);
+      photon->endTime_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
       photon->endTrackLength_mm = static_cast<G4float>(track->GetTrackLength()/mm);
       track->SetTrackStatus(fStopAndKill);
       return;
@@ -476,7 +479,7 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
     photon->killedBySafetyCut = 1;
     photon->endReason = 4;
     photon->endVolumeID = postVolumeID;
-    photon->endTime_ns = static_cast<G4float>(post->GetGlobalTime()/ns);
+    photon->endTime_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
     photon->endTrackLength_mm = static_cast<G4float>(track->GetTrackLength()/mm);
     track->SetTrackStatus(fStopAndKill);
     return;
@@ -484,7 +487,7 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
 
   if (track->GetTrackStatus() != fAlive || !postPV) {
     photon->endVolumeID = postVolumeID;
-    photon->endTime_ns = static_cast<G4float>(post->GetGlobalTime()/ns);
+    photon->endTime_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
     photon->endTrackLength_mm = static_cast<G4float>(track->GetTrackLength()/mm);
     if (!postPV) photon->endReason = 3;
     else if (stepProcess && stepProcess->GetProcessName() == "OpAbsorption") {

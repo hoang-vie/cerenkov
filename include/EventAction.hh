@@ -3,6 +3,7 @@
 
 #include "G4ThreeVector.hh"
 #include "G4UserEventAction.hh"
+#include "TriggerDecision.hh"
 #include "globals.hh"
 
 #include <limits>
@@ -17,11 +18,6 @@ class G4Track;
 class G4VProcess;
 class RunAction;
 
-struct ScintDeposit {
-  G4int trackID = 0;
-  G4double edepMeV = 0.0;
-  G4double timeNs = 0.0;
-};
 
 struct TrackRecord {
   G4int trackID = 0;
@@ -240,6 +236,8 @@ public:
   void AddBoundaryDebug(const BoundaryDebugRecord& hit);
   G4bool AddCoreBoundaryCrossing(const CoreBoundaryCrossingRecord& hit);
 
+  G4double EventTimeNs(G4double globalTime) const;
+
   void AddScintTop(G4int trackID, G4double edepMeV, G4double timeNs);
   void AddScintBottom(G4int trackID, G4double edepMeV, G4double timeNs);
 
@@ -262,6 +260,7 @@ private:
   std::vector<ScintDeposit> fScintTopDeposits;
   std::vector<ScintDeposit> fScintBottomDeposits;
 
+  G4double fTimeOrigin = 0.0;
   G4double fEdepTopMeV = 0.0;
   G4double fEdepBottomMeV = 0.0;
   G4double fTriggerTopTimeNs = -1.0;

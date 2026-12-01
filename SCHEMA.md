@@ -99,6 +99,11 @@ Local +z points outward on all six faces; `Forward==1` therefore requires
 For `ConcentratorInput`, `phaseSpace` is the automatic default and this ntuple
 is the intended concentrator input.
 
+CRY absolute output adds the double-precision `TriggerEvent.TimeOrigin_ns`
+column without changing the RunConfig Git columns. Event timestamps (including
+Core crossings) are offsets from this origin, which is zero outside CRY
+absolute mode. Older files lack the new column.
+
 ### `CoreBoundaryCrossing`
 Optional first-exit optical phase space at the **Core logical-volume boundary**. The tree always exists in the schema but has zero rows when `/output/coreBoundaryMode off` (default). In `firstExit` mode, each optical photon contributes at most one row: the first boundary step satisfying Core -> non-Core plus an optical transmission status (`FresnelRefraction` or `Transmission`). A mere wall encounter, Fresnel reflection, or TIR does **not** create a row, so this is intentionally stricter than `Photon.ReachedCoreWall/FirstWall*`.
 
