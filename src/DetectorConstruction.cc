@@ -55,7 +55,7 @@ std::vector<Rect2D> MergeTouchingRects(std::vector<Rect2D> rects) {
   while (merged) {
     merged = false;
     std::sort(rects.begin(), rects.end(), [](const Rect2D& a, const Rect2D& b) {
-      if (std::abs(a.v0 - b.v0) > kGeomEps) return a.v0 < b.v0;
+      if (a.v0 != b.v0) return a.v0 < b.v0;
       return a.u0 < b.u0;
     });
     for (std::size_t i = 0; i < rects.size() && !merged; ++i) {
@@ -109,12 +109,14 @@ void AppendCollarLayerToUnion(
     const G4String& tag,
     const std::vector<std::pair<G4double, G4double>>& coords,
     G4double halfCouplingU, G4double halfCouplingV,
-    G4double wrapWidth,
+    G4double wrapWidthU, G4double wrapWidthV,
     G4double outerBoundU, G4double outerBoundV,
     G4double zCenter, G4double halfZ,
     G4RotationMatrix* rot,
     G4bool& hasSolids) {
-  if (coords.empty() || halfZ <= 0.5e-9*mm || wrapWidth <= 0.0) return;
+  const G4double effWrapU = (wrapWidthU > 1.0e-5*mm) ? wrapWidthU : 0.0;
+  const G4double effWrapV = (wrapWidthV > 1.0e-5*mm) ? wrapWidthV : 0.0;
+  if (coords.empty() || halfZ <= 0.5e-9*mm || (effWrapU <= 0.0 && effWrapV <= 0.0)) return;
 
   std::vector<Rect2D> outerRects;
   std::vector<Rect2D> cutRects;
@@ -128,10 +130,10 @@ void AppendCollarLayerToUnion(
     const G4double cv1 = uv.second + halfCouplingV;
     cutRects.push_back({cu0, cu1, cv0, cv1});
 
-    const G4double ou0 = std::max(-outerBoundU, cu0 - wrapWidth);
-    const G4double ou1 = std::min( outerBoundU, cu1 + wrapWidth);
-    const G4double ov0 = std::max(-outerBoundV, cv0 - wrapWidth);
-    const G4double ov1 = std::min( outerBoundV, cv1 + wrapWidth);
+    const G4double ou0 = std::max(-outerBoundU, cu0 - effWrapU);
+    const G4double ou1 = std::min( outerBoundU, cu1 + effWrapU);
+    const G4double ov0 = std::max(-outerBoundV, cv0 - effWrapV);
+    const G4double ov1 = std::min( outerBoundV, cv1 + effWrapV);
     if (ou1 > ou0 + 1.0e-5*mm && ov1 > ov0 + 1.0e-5*mm) {
       outerRects.push_back({ou0, ou1, ov0, ov1});
     }
@@ -158,12 +160,21 @@ void AppendCollarLayerToUnion(
   // Pad cut edges along any boundary flush with outerRects so subtraction never
   // creates degenerate coplanar faces along V or U borders.
   for (auto& c : cutRects) {
+    bool padU0 = false, padU1 = false, padV0 = false, padV1 = false;
     for (const auto& o : activeOuter) {
-      if (std::abs(c.u0 - o.u0) <= 1.0e-5*mm) c.u0 -= 1.0*um;
-      if (std::abs(c.u1 - o.u1) <= 1.0e-5*mm) c.u1 += 1.0*um;
-      if (std::abs(c.v0 - o.v0) <= 1.0e-5*mm) c.v0 -= 1.0*um;
-      if (std::abs(c.v1 - o.v1) <= 1.0e-5*mm) c.v1 += 1.0*um;
+      if (o.v1 > c.v0 - 1.0e-5*mm && o.v0 < c.v1 + 1.0e-5*mm) {
+        if (std::abs(c.u0 - o.u0) <= 1.0e-5*mm) padU0 = true;
+        if (std::abs(c.u1 - o.u1) <= 1.0e-5*mm) padU1 = true;
+      }
+      if (o.u1 > c.u0 - 1.0e-5*mm && o.u0 < c.u1 + 1.0e-5*mm) {
+        if (std::abs(c.v0 - o.v0) <= 1.0e-5*mm) padV0 = true;
+        if (std::abs(c.v1 - o.v1) <= 1.0e-5*mm) padV1 = true;
+      }
     }
+    if (padU0) c.u0 -= 1.0*um;
+    if (padU1) c.u1 += 1.0*um;
+    if (padV0) c.v0 -= 1.0*um;
+    if (padV1) c.v1 += 1.0*um;
   }
 
   auto* outerSolid = BuildRectUnionSolid(tag + "_Outer", activeOuter, halfZ);
@@ -812,16 +823,18 @@ G4OpticalSurface* DetectorConstruction::BuildCouplingWrapIfEnabled(
     auto* rot = BuildFaceRotation(face);
 
     // Lower collar inside oversized Tyvek cutouts when hole > coupling.
+    // Clamp the collar foot independently per (U, V) axis so zero margin in
+    // one direction yields 0 foot width instead of intruding into the main sheet.
     if (holeWider) {
       const G4double hLower = std::min(tTyv, tGel);
       const G4double holeMarginU = std::max(0.0, 0.5*(fTyvekHoleSize.x() - fCouplingSize.x()));
       const G4double holeMarginV = std::max(0.0, 0.5*(fTyvekHoleSize.y() - fCouplingSize.y()));
-      const G4double wLower = std::min({tWrap, holeMarginU > 0.0 ? holeMarginU : tWrap,
-                                        holeMarginV > 0.0 ? holeMarginV : tWrap});
-      if (wLower > 1.0e-5*mm && hLower > 1.0e-5*mm) {
+      const G4double wLowerU = (holeMarginU > 1.0e-5*mm) ? std::min(tWrap, holeMarginU) : 0.0;
+      const G4double wLowerV = (holeMarginV > 1.0e-5*mm) ? std::min(tWrap, holeMarginV) : 0.0;
+      if ((wLowerU > 1.0e-5*mm || wLowerV > 1.0e-5*mm) && hLower > 1.0e-5*mm) {
         AppendCollarLayerToUnion(
             wrapUnion, "CouplingWrapLow_F" + std::to_string(face), coords,
-            halfCU, halfCV, wLower, ext.halfU, ext.halfV,
+            halfCU, halfCV, wLowerU, wLowerV, ext.halfU, ext.halfV,
             surfaceDistance + 0.5*hLower, 0.5*hLower, rot, hasSolids);
       }
     }
@@ -853,7 +866,7 @@ G4OpticalSurface* DetectorConstruction::BuildCouplingWrapIfEnabled(
 
     AppendCollarLayerToUnion(
         wrapUnion, "CouplingWrap_F" + std::to_string(face), coords,
-        halfCU, halfCV, tWrap, boundU, boundV,
+        halfCU, halfCV, tWrap, tWrap, boundU, boundV,
         surfaceDistance + zStartOffset + 0.5*hUpper, 0.5*hUpper, rot, hasSolids);
   }
 

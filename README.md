@@ -23,10 +23,17 @@ generator.
   `ValidateConfiguration()`. Legacy `stackEnvelope`, `fixedCoreGap`, and
   `autoEnvelope` modes remain selectable via macro.
 - **Optional coupling side-wall reflector (`/detector/wrapCouplingSides`):**
-  Constructs overlap-free Tyvek-surface collars around exposed coupling pad
-  walls (`VolumeID = 8`, `CouplingWrap`) to suppress edge light leaks into
-  `World`, compatible with tiled zero-gap arrays, spaced grids, `Inside` Tyvek,
-  or sheet-free (`tyvekThickness = 0`) setups.
+  Constructs Tyvek-surface collars around exposed coupling pad walls
+  (`VolumeID = 8`, `CouplingWrap`) to suppress edge light leaks into `World`.
+  Above the sheet (or across the full coupling thickness for `Inside` Tyvek /
+  `tyvekThickness = 0`), the upper collar uses `couplingWrapThickness`; inside
+  an oversized `Outside` Tyvek cutout (`tyvekHoleSize > couplingSize`), the
+  lower collar foot is clamped independently along local `(U, V)` to
+  `min(couplingWrapThickness, 0.5 * (tyvekHoleSize - couplingSize))` and drops
+  to `0` on any zero-margin axis (e.g. `4×3 mm` or `3×4 mm` cutouts around
+  `3×3 mm` coupling pads) so the collar never intrudes into `Tyvek`. Compatible
+  with tiled zero-gap arrays, spaced or anisotropic grids, `Inside` Tyvek, and
+  sheet-free setups.
 - **Multithreaded CRY safety & axis control:** Replaced CRY 1.7's non-thread-safe
   `CRYParticle::PDGid()` lookup with stateless `ResolveCryPdg()`, added null
   guards on `RNGWrapper`, and exposed `/CRY/axisMode` (`legacySwap` default or

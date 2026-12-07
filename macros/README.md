@@ -117,7 +117,7 @@ outward normal.
 | `/detector/tyvekHoleSize` | `25 25 0.1 mm` | X/Y cut the readout aperture in the Tyvek sheet (Z is ignored by geometry). Must satisfy `holeSize >= max(readoutSize, couplingSize)` in X and Y whenever `tyvekThickness > 0`. |
 | `/detector/couplingProfile` | `PDMS_Generic` | Curated coupling profile (`PDMS_Generic`). |
 | `/detector/couplingSize` | `25 25 1 mm` | `(U, V, thickness)` of each optical coupling pad. |
-| `/detector/wrapCouplingSides` | `false` | `true` builds an overlap-free Tyvek-surface collar (`CouplingWrap`, `VolumeID=8`) around exposed coupling pad side walls (prevents `Coupling -> World` side leakage when `couplingSize.z > tyvekThickness` or `tyvekHoleSize > couplingSize`). |
+| `/detector/wrapCouplingSides` | `false` | `true` builds a Tyvek-surface collar (`CouplingWrap`, `VolumeID=8`) around exposed coupling pad side walls (prevents `Coupling -> World` side leakage when `couplingSize.z > tyvekThickness` or `tyvekHoleSize > couplingSize`). Inside an `Outside` Tyvek sheet, the lower collar foot is clamped **per axis `(U, V)`** to `min(couplingWrapThickness, 0.5 * (tyvekHoleSize - couplingSize))` (`0` on any zero-margin axis so `4×3` or `3×4` holes never intrude into `Tyvek`). |
 | `/detector/couplingWrapThickness` | `0 mm` | Side-collar thickness when `/detector/wrapCouplingSides true`. `0 mm` reuses `tyvekThickness` (or `0.1 mm` if sheet Tyvek is `0`). |
 | `/detector/readoutSize` | `25 25 1 mm` | `(U, V, thickness)` of each sensor/aperture volume. (Legacy alias: `/detector/sipmSize`). |
 | `/detector/sensorMode` | `DirectSiPM` | `DirectSiPM` (`SiPM`): `G4_Si` + wavelength PDE (`SiPM_PDE.txt`) + `DetectedSignal` output.<br>`ConcentratorInput`: `G4_AIR` aperture with `EFFICIENCY=0` (ideal entrance phase space only). |
@@ -126,7 +126,11 @@ outward normal.
 > When `tyvekPosition Outside` is used with a `0.2 mm` Tyvek foil and `1.0 mm`
 > PDMS coupling pad, `0.8 mm` of the PDMS side wall is exposed to World air if
 > `wrapCouplingSides` is `false`. Set `/detector/wrapCouplingSides true` whenever
-> modeling potted/taped SiPM housings to prevent lateral edge escapes.
+> modeling potted/taped SiPM housings to prevent lateral edge escapes. If the
+> Tyvek cutout is oversized along only one axis (for example `tyvekHoleSize 4 3 0.1 mm`
+> or `3 4 0.1 mm` with `couplingSize 3 3 1 mm`), the lower collar automatically
+> fills only the axis with positive clearance and leaves the zero-margin wall
+> sealed directly by the main `Tyvek` sheet without geometric overlap.
 
 ---
 
