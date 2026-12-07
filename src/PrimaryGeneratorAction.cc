@@ -7,10 +7,10 @@
 #include "G4Event.hh"
 #include "G4Exception.hh"
 #include "G4LogicalVolume.hh"
+#include "G4OpticalPhoton.hh"
 #include "G4ParticleDefinition.hh"
 #include "G4ParticleGun.hh"
 #include "G4ParticleTable.hh"
-#include "G4OpticalPhoton.hh"
 #include "G4RunManager.hh"
 #include "G4SystemOfUnits.hh"
 #include "G4VSolid.hh"
@@ -20,6 +20,7 @@
 #include "SimulationMetadata.hh"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -45,6 +46,37 @@ bool ValidatePosition(G4Event* event, const G4VSolid* world, const G4ThreeVector
   message << source << " primary position is not inside World (mm): " << position / mm;
   AbortPrimaryGeneration(event, "PrimaryOutsideWorld", message.str().c_str());
   return false;
+}
+
+// Stateless PDG mapping matching CRYParticle::PDGid(), avoiding CRY 1.7's
+// unsynchronized mutation of a non-const static std::map in worker threads.
+int ResolveCryPdg(CRYParticle* particle) {
+  if (!particle) return 0;
+  const auto id = particle->id();
+  int base = 0;
+  switch (id) {
+    case CRYParticle::Electron: base = 11; break;
+    case CRYParticle::Muon:     base = 13; break;
+    case CRYParticle::Gamma:    base = 22; break;
+    case CRYParticle::Neutron:  base = 2112; break;
+    case CRYParticle::Proton:   base = 2212; break;
+    case CRYParticle::Pion:     base = 211; break;
+    case CRYParticle::Kaon:     base = 321; break;
+    default:                    return 0;
+  }
+  int anti = 1;
+  if (id == CRYParticle::Electron || id == CRYParticle::Muon) {
+    if (particle->charge() > 0) anti = -1;
+  } else {
+    if (particle->charge() < 0) anti = -1;
+  }
+  return anti * base;
+}
+
+G4String ToLowerAscii(G4String s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
 }
 }  // namespace
 
@@ -74,7 +106,6 @@ G4String PrimaryGeneratorAction::CRYDataDirectory() const {
   return CRY_DATA_DIR;
 }
 
-
 G4double PrimaryGeneratorAction::GetCRYTimeSimulated() const {
   return fGenerator ? fGenerator->timeSimulated() : 0.0;
 }
@@ -93,6 +124,21 @@ void PrimaryGeneratorAction::ConfigureCRY(const std::string& setupString) {
   fInputState = 0;
 }
 
+G4ThreeVector PrimaryGeneratorAction::MapCryPosition(
+    CRYParticle* particle, G4double gunY) const {
+  const G4double zCryMapped = (fCryAxisMode == "rightHanded")
+      ? -particle->y()*m
+      : particle->y()*m;
+  return G4ThreeVector(particle->x()*m, gunY, zCryMapped);
+}
+
+G4ThreeVector PrimaryGeneratorAction::MapCryDirection(CRYParticle* particle) const {
+  const G4double dirZ = (fCryAxisMode == "rightHanded")
+      ? -particle->v()
+      : particle->v();
+  return G4ThreeVector(particle->u(), particle->w(), dirZ);
+}
+
 void PrimaryGeneratorAction::GeneratePrimaries(G4Event* event) {
   auto* runManager = G4RunManager::GetRunManager();
   if (CherenkovMetadata::PrimaryGenerationFailed.load()) {
@@ -100,9 +146,11 @@ void PrimaryGeneratorAction::GeneratePrimaries(G4Event* event) {
     runManager->AbortRun();
     return;
   }
-  const auto* det = static_cast<const DetectorConstruction*>(runManager->GetUserDetectorConstruction());
+  const auto* det = static_cast<const DetectorConstruction*>(
+      runManager->GetUserDetectorConstruction());
   const auto* worldVolume = det ? det->GetWorldLV() : nullptr;
   const auto* world = worldVolume ? worldVolume->GetSolid() : nullptr;
+
   if (fGeneratorMode == "Gun") {
     auto* particle = fParticleTable->FindParticle(fGunParticleName);
     if (!particle) {
@@ -136,6 +184,10 @@ void PrimaryGeneratorAction::GeneratePrimaries(G4Event* event) {
     return;
   }
 
+  // Keep the thread-local RNG hook synchronized with the active Geant4 engine.
+  RNGWrapper<CLHEP::HepRandomEngine>::set(
+      CLHEP::HepRandom::getTheEngine(), &CLHEP::HepRandomEngine::flat);
+
   for (auto* p : *fParticles) delete p;
   fParticles->clear();
   fGenerator->genEvent(fParticles);
@@ -147,10 +199,8 @@ void PrimaryGeneratorAction::GeneratePrimaries(G4Event* event) {
   }
 
   const G4double gunY = det ? det->GetGunPosY() : 120.0*cm;
-  // Validate the entire shower before adding any vertices to this event.
   for (auto* p : *fParticles) {
-    const G4ThreeVector position(p->x()*m, gunY, p->y()*m);
-    if (!ValidatePosition(event, world, position, "CRY")) {
+    if (!ValidatePosition(event, world, MapCryPosition(p, gunY), "CRY")) {
       for (auto* particle : *fParticles) delete particle;
       fParticles->clear();
       return;
@@ -158,17 +208,17 @@ void PrimaryGeneratorAction::GeneratePrimaries(G4Event* event) {
   }
 
   for (auto* p : *fParticles) {
-    auto* definition = fParticleTable->FindParticle(p->PDGid());
+    auto* definition = fParticleTable->FindParticle(ResolveCryPdg(p));
     if (!definition) continue;
 
     fParticleGun->SetParticleDefinition(definition);
     fParticleGun->SetParticleEnergy(p->ke()*MeV);
-    fParticleGun->SetParticlePosition(G4ThreeVector(p->x()*m, gunY, p->y()*m));
-    fParticleGun->SetParticleMomentumDirection(G4ThreeVector(p->u(), p->w(), p->v()));
+    fParticleGun->SetParticlePosition(MapCryPosition(p, gunY));
+    fParticleGun->SetParticleMomentumDirection(MapCryDirection(p));
 
     G4double time = 0.0;
     if (fTimeMode == "absolute") time = p->t()*s;
-    else if (fTimeMode == "relative") time = (p->t()-tMin)*s;
+    else if (fTimeMode == "relative") time = (p->t() - tMin)*s;
     fParticleGun->SetParticleTime(time);
     fParticleGun->GeneratePrimaryVertex(event);
   }
@@ -194,7 +244,6 @@ bool PrimaryGeneratorAction::CRYFromFile(G4String fileName) {
                 JustWarning, ("Cannot open CRY input file: " + fileName).c_str());
     return false;
   }
-  // CRY 1.7 splits its configuration on literal spaces.
   std::ostringstream setup;
   for (std::string token; in >> token;) setup << token << ' ';
   ConfigureCRY(setup.str());
@@ -210,10 +259,25 @@ void PrimaryGeneratorAction::SetTimeMode(const G4String& mode) {
               "Supported modes: relative absolute zero.");
 }
 
+void PrimaryGeneratorAction::SetCryAxisMode(const G4String& mode) {
+  const G4String norm = ToLowerAscii(mode);
+  if (norm == "legacyswap") {
+    fCryAxisMode = "legacySwap";
+    return;
+  }
+  if (norm == "righthanded") {
+    fCryAxisMode = "rightHanded";
+    return;
+  }
+  G4Exception("PrimaryGeneratorAction::SetCryAxisMode", "InvalidCryAxisMode", JustWarning,
+              "Supported CRY axis modes: legacySwap, rightHanded.");
+}
+
 void PrimaryGeneratorAction::SetGeneratorMode(const G4String& mode) {
-  if (mode == "CRY" || mode == "cry") {
+  const G4String norm = ToLowerAscii(mode);
+  if (norm == "cry") {
     fGeneratorMode = "CRY";
-  } else if (mode == "Gun" || mode == "gun") {
+  } else if (norm == "gun") {
     fGeneratorMode = "Gun";
   } else {
     G4Exception("PrimaryGeneratorAction::SetGeneratorMode", "InvalidGeneratorMode",

@@ -1,5 +1,6 @@
 #include "PrimaryGeneratorMessenger.hh"
 
+#include "G4SystemOfUnits.hh"
 #include "G4UIcmdWith3Vector.hh"
 #include "G4UIcmdWith3VectorAndUnit.hh"
 #include "G4UIcmdWithABool.hh"
@@ -8,8 +9,7 @@
 #include "G4UIcmdWithoutParameter.hh"
 #include "G4UIdirectory.hh"
 #include "PrimaryGeneratorAction.hh"
-#include <iomanip>
-#include "G4SystemOfUnits.hh"
+
 PrimaryGeneratorMessenger::PrimaryGeneratorMessenger(PrimaryGeneratorAction* action)
   : fAction(action) {
   fGeneratorDir = new G4UIdirectory("/generator/");
@@ -42,6 +42,12 @@ PrimaryGeneratorMessenger::PrimaryGeneratorMessenger(PrimaryGeneratorAction* act
   fTimeModeCmd = new G4UIcmdWithAString("/CRY/timeMode", this);
   fTimeModeCmd->SetCandidates("relative absolute zero");
   fTimeModeCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
+
+  fAxisModeCmd = new G4UIcmdWithAString("/CRY/axisMode", this);
+  fAxisModeCmd->SetCandidates("legacySwap rightHanded");
+  fAxisModeCmd->SetGuidance(
+      "CRY (x,y)->(X,Z) axis mapping: legacySwap (det=-1) or rightHanded (-y->+Z, det=+1).");
+  fAxisModeCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
 
   fModeCmd = new G4UIcmdWithAString("/generator/mode", this);
   fModeCmd->SetCandidates("CRY Gun");
@@ -81,6 +87,7 @@ PrimaryGeneratorMessenger::~PrimaryGeneratorMessenger() {
   delete fParticleCmd;
   delete fModeCmd;
   delete fGeneratorDir;
+  delete fAxisModeCmd;
   delete fTimeModeCmd;
   delete fUpdateCmd;
   delete fInputCmd;
@@ -101,13 +108,14 @@ void PrimaryGeneratorMessenger::SetNewValue(G4UIcommand* command, G4String value
     if (fAction->CRYFromFile(value)) fCRYInput.clear();
   } else if (command == fTimeModeCmd) {
     fAction->SetTimeMode(value);
+  } else if (command == fAxisModeCmd) {
+    fAction->SetCryAxisMode(value);
   } else if (command == fModeCmd) {
     fAction->SetGeneratorMode(value);
   } else if (command == fParticleCmd) {
     fAction->SetGunParticle(value);
   } else if (command == fEnergyCmd) {
-    const G4double parsed = fEnergyCmd->GetNewDoubleValue(value);
-    fAction->SetGunEnergy(parsed);
+    fAction->SetGunEnergy(fEnergyCmd->GetNewDoubleValue(value));
   } else if (command == fPositionCmd) {
     fAction->SetGunPosition(fPositionCmd->GetNew3VectorValue(value));
   } else if (command == fDirectionCmd) {

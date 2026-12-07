@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.22)
 project(CherenkovGeneral LANGUAGES CXX)
 
 option(WITH_GEANT4_UIVIS "Build with Geant4 UI and visualization drivers" ON)
+set(CRY_SOURCE_DIR "" CACHE PATH "Optional pre-extracted CRY 1.7 source/build directory")
+set(CRY_LOCAL_ARCHIVE "${PROJECT_SOURCE_DIR}/third_party/cry_v1.7.tar.gz"
+    CACHE FILEPATH "Optional local CRY 1.7 tarball for offline builds")
+
 if(WITH_GEANT4_UIVIS)
   find_package(Geant4 REQUIRED ui_all vis_all)
 else()
@@ -9,9 +13,8 @@ else()
 endif()
 include(${Geant4_USE_FILE})
 
-# Build/source provenance.  These values are embedded into RunConfig so every
-# ROOT output identifies the exact source revision used to build the executable.
-# The fallback values keep source tarballs/builds without a .git directory valid.
+# Build/source provenance embedded into RunConfig so every ROOT output identifies
+# the exact source revision used to build the executable.
 find_package(Git QUIET)
 set(CHERENKOV_GIT_COMMIT "unknown")
 set(CHERENKOV_GIT_BRANCH "unknown")
@@ -68,22 +71,45 @@ configure_file(
   @ONLY
 )
 
-include(ExternalProject)
-find_program(CRY_MAKE NAMES gmake make REQUIRED)
-ExternalProject_Add(
-  CRY-1.7
-  URL https://nuclear.llnl.gov/simulation/cry_v1.7.tar.gz
-  URL_MD5 85f240bebe81fe0b257e92ef1d390a83
-  CONFIGURE_COMMAND ""
-  INSTALL_COMMAND ""
-  BUILD_IN_SOURCE 1
-  # CRY 1.7 lacks a dependency between its library and test targets.
-  BUILD_COMMAND "${CRY_MAKE}" -j1
-  TEST_AFTER_INSTALL 1
-)
-ExternalProject_Get_Property(CRY-1.7 source_dir)
-set(CRY_INCLUDE_DIRS "${source_dir}/src")
-set(CRY_LIBRARY_DIR "${source_dir}/lib")
+if(CRY_SOURCE_DIR AND EXISTS "${CRY_SOURCE_DIR}/src")
+  set(_cry_source_dir "${CRY_SOURCE_DIR}")
+  if(NOT EXISTS "${_cry_source_dir}/lib/libCRY.a")
+    find_program(CRY_MAKE NAMES gmake make REQUIRED)
+    add_custom_target(CRY-1.7 ALL
+      COMMAND "${CRY_MAKE}" -j1
+      WORKING_DIRECTORY "${_cry_source_dir}"
+      COMMENT "Building pre-extracted CRY-1.7 in ${_cry_source_dir}"
+    )
+  else()
+    add_custom_target(CRY-1.7)
+  endif()
+else()
+  include(ExternalProject)
+  find_program(CRY_MAKE NAMES gmake make REQUIRED)
+  if(CRY_LOCAL_ARCHIVE AND EXISTS "${CRY_LOCAL_ARCHIVE}")
+    set(_cry_url "${CRY_LOCAL_ARCHIVE}")
+    message(STATUS "Using local CRY-1.7 archive: ${_cry_url}")
+  else()
+    set(_cry_url "https://nuclear.llnl.gov/simulation/cry_v1.7.tar.gz")
+    message(STATUS "Using remote CRY-1.7 URL: ${_cry_url}")
+  endif()
+  ExternalProject_Add(
+    CRY-1.7
+    URL "${_cry_url}"
+    URL_MD5 85f240bebe81fe0b257e92ef1d390a83
+    CONFIGURE_COMMAND ""
+    INSTALL_COMMAND ""
+    BUILD_IN_SOURCE 1
+    # CRY 1.7 lacks a dependency between its library and test targets.
+    BUILD_COMMAND "${CRY_MAKE}" -j1
+    TEST_AFTER_INSTALL 1
+  )
+  ExternalProject_Get_Property(CRY-1.7 source_dir)
+  set(_cry_source_dir "${source_dir}")
+endif()
+
+set(CRY_INCLUDE_DIRS "${_cry_source_dir}/src")
+set(CRY_LIBRARY_DIR "${_cry_source_dir}/lib")
 
 file(GLOB sources CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/src/*.cc)
 list(FILTER sources EXCLUDE REGEX ".*/cherenkov\\.cc$")
@@ -100,7 +126,7 @@ target_include_directories(cherenkov PRIVATE
 target_link_directories(cherenkov PRIVATE ${CRY_LIBRARY_DIR})
 target_link_libraries(cherenkov PRIVATE ${Geant4_LIBRARIES} libCRY.a)
 target_compile_definitions(cherenkov PRIVATE
-  CRY_DATA_DIR="${source_dir}/data"
+  CRY_DATA_DIR="${_cry_source_dir}/data"
   OPTICAL_DATA_DIR="${PROJECT_SOURCE_DIR}/data"
 )
 

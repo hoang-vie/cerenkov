@@ -46,9 +46,16 @@ private:
   G4LogicalVolume* fScintBLV = nullptr;
   G4LogicalVolume* fTyvekLV = nullptr;
   G4LogicalVolume* fCouplingLV = nullptr;
+  G4LogicalVolume* fCouplingWrapLV = nullptr;
   G4LogicalVolume* fSensorLV = nullptr;
-  G4double fAcrylicAbsMinNm = 0.0;
-  G4double fAcrylicAbsMaxNm = 0.0;
+
+  G4bool fCoreHasEmpiricalAbsRange = false;
+  G4double fCoreAbsMinNm = 0.0;
+  G4double fCoreAbsMaxNm = 0.0;
+  G4bool fShellHasEmpiricalAbsRange = false;
+  G4double fShellAbsMinNm = 0.0;
+  G4double fShellAbsMaxNm = 0.0;
+
   G4OpBoundaryProcess* fBoundaryProcess = nullptr;
 };
 

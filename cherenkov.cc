@@ -78,7 +78,16 @@ int main(int argc, char** argv) {
 
   G4VisManager* visManager = nullptr;
   if (ui) {
+#ifdef G4VIS_USE_TOOLSSG_QT_ZB
+    // The Qt OpenGL context can be thread-bound during event drawing.
+    // Use the software viewer by default and honor explicit driver overrides.
+    const char* requestedDriver = std::getenv("G4VIS_DEFAULT_DRIVER");
+    const char* defaultDriver = ui->IsGUI() && (!requestedDriver || !*requestedDriver)
+        ? "TSGQtZB" : "";
+    visManager = new G4VisExecutive(argc, argv, defaultDriver);
+#else
     visManager = new G4VisExecutive;
+#endif
     visManager->Initialize();
   }
 

@@ -5,13 +5,13 @@
 #include "globals.hh"
 
 class DetectorConstruction;
-class G4UIdirectory;
-class G4UIcommand;
-class G4UIcmdWithAString;
+class G4UIcmdWith3VectorAndUnit;
 class G4UIcmdWithABool;
 class G4UIcmdWithADoubleAndUnit;
+class G4UIcmdWithAString;
 class G4UIcmdWithAnInteger;
-class G4UIcmdWith3VectorAndUnit;
+class G4UIcommand;
+class G4UIdirectory;
 
 class DetectorMessenger : public G4UImessenger {
 public:
@@ -40,6 +40,8 @@ private:
   G4UIcmdWithADoubleAndUnit* fLegacySipmPitchCmd = nullptr;
   G4UIcmdWith3VectorAndUnit* fHoleSizeCmd = nullptr;
   G4UIcmdWith3VectorAndUnit* fCouplingSizeCmd = nullptr;
+  G4UIcmdWithABool* fWrapCouplingSidesCmd = nullptr;
+  G4UIcmdWithADoubleAndUnit* fCouplingWrapThicknessCmd = nullptr;
   G4UIcmdWithADoubleAndUnit* fOuterShellThicknessCmd = nullptr;
   G4UIcmdWithABool* fUseOuterShellCmd = nullptr;
   G4UIcmdWithAString* fOuterShellProfileCmd = nullptr;
@@ -48,6 +50,7 @@ private:
   G4UIcmdWithADoubleAndUnit* fTyvekThicknessCmd = nullptr;
   G4UIcmdWithADoubleAndUnit* fLegacySiPMOffsetCmd = nullptr;
   G4UIcmdWithADoubleAndUnit* fScintGapCmd = nullptr;
+  G4UIcmdWithAString* fScintGapModeCmd = nullptr;
   G4UIcmdWithADoubleAndUnit* fSourceDistanceCmd = nullptr;
   G4UIcmdWithAString* fCouplingProfileCmd = nullptr;
   G4UIcmdWithAString* fCouplingFileCmd = nullptr;

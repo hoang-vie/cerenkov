@@ -2,16 +2,16 @@
 #include "DetectorConstruction.hh"
 
 #include "G4Exception.hh"
-#include "G4RunManager.hh"
 #include "G4LogicalBorderSurface.hh"
 #include "G4LogicalSkinSurface.hh"
+#include "G4RunManager.hh"
 #include "G4StateManager.hh"
 #include "G4Threading.hh"
-#include "G4UIcmdWithAString.hh"
+#include "G4UIcmdWith3VectorAndUnit.hh"
 #include "G4UIcmdWithABool.hh"
 #include "G4UIcmdWithADoubleAndUnit.hh"
+#include "G4UIcmdWithAString.hh"
 #include "G4UIcmdWithAnInteger.hh"
-#include "G4UIcmdWith3VectorAndUnit.hh"
 #include "G4UIdirectory.hh"
 
 #include <algorithm>
@@ -23,7 +23,7 @@
 namespace {
 std::optional<G4bool> ParseBoolToken(G4String token) {
   std::transform(token.begin(), token.end(), token.begin(),
-                 [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   if (token == "1" || token == "true" || token == "on" || token == "yes") return true;
   if (token == "0" || token == "false" || token == "off" || token == "no") return false;
   return std::nullopt;
@@ -34,7 +34,7 @@ void FailCommand(G4UIcommand* command, const char* message) {
   description << message;
   command->CommandFailed(description);
 }
-}
+}  // namespace
 
 DetectorMessenger::DetectorMessenger(DetectorConstruction* detector)
   : fDetector(detector) {
@@ -74,10 +74,21 @@ DetectorMessenger::DetectorMessenger(DetectorConstruction* detector)
   fHoleSizeCmd = new G4UIcmdWith3VectorAndUnit("/detector/tyvekHoleSize", this);
   fHoleSizeCmd->SetDefaultUnit("mm");
   fHoleSizeCmd->SetGuidance(
-      "Legacy 3-vector interface: X/Y define the Tyvek readout opening; Z is ignored by geometry and is not stored in RunConfig.");
+      "X/Y define the Tyvek readout opening; Z is ignored by geometry.");
 
   fCouplingSizeCmd = new G4UIcmdWith3VectorAndUnit("/detector/couplingSize", this);
   fCouplingSizeCmd->SetDefaultUnit("mm");
+
+  fWrapCouplingSidesCmd = new G4UIcmdWithABool("/detector/wrapCouplingSides", this);
+  fWrapCouplingSidesCmd->SetGuidance(
+      "Enclose exposed coupling pad side walls in a Tyvek-surface collar to prevent World edge leakage.");
+
+  fCouplingWrapThicknessCmd = new G4UIcmdWithADoubleAndUnit("/detector/couplingWrapThickness", this);
+  fCouplingWrapThicknessCmd->SetDefaultUnit("mm");
+  fCouplingWrapThicknessCmd->SetParameterName("couplingWrapThickness", false);
+  fCouplingWrapThicknessCmd->SetRange("couplingWrapThickness>=0");
+  fCouplingWrapThicknessCmd->SetGuidance(
+      "Collar thickness for /detector/wrapCouplingSides (0 = follow tyvekThickness, or 0.1 mm).");
 
   fOuterShellThicknessCmd = new G4UIcmdWithADoubleAndUnit("/detector/outerShellThickness", this);
   fOuterShellThicknessCmd->SetDefaultUnit("mm");
@@ -90,10 +101,8 @@ DetectorMessenger::DetectorMessenger(DetectorConstruction* detector)
 
   fOuterShellProfileCmd = new G4UIcmdWithAString("/detector/outerShellProfile", this);
   fOuterShellProfileCmd->SetCandidates("PMMA_SNO_A");
-  fOuterShellProfileCmd->SetGuidance(
-      "Curated bulk-material profile for OuterShell. R2C enables PMMA_SNO_A only.");
+  fOuterShellProfileCmd->SetGuidance("Curated bulk-material profile for OuterShell.");
 
-  // Legacy command aliases retained for existing macros and pre/post-R1 regression.
   fLegacyAcrylicThicknessCmd = new G4UIcmdWithADoubleAndUnit("/detector/setAcrylicThickness", this);
   fLegacyAcrylicThicknessCmd->SetDefaultUnit("mm");
   fLegacyAcrylicThicknessCmd->SetGuidance("Legacy alias of /detector/outerShellThickness.");
@@ -110,29 +119,29 @@ DetectorMessenger::DetectorMessenger(DetectorConstruction* detector)
   fScintGapCmd = new G4UIcmdWithADoubleAndUnit("/detector/scintGap", this);
   fScintGapCmd->SetDefaultUnit("mm");
 
+  fScintGapModeCmd = new G4UIcmdWithAString("/detector/scintGapMode", this);
+  fScintGapModeCmd->SetCandidates("fixedRadiatorGap fixedCoreGap autoEnvelope stackEnvelope");
+  fScintGapModeCmd->SetGuidance(
+      "Reference plane for scintGap: fixedRadiatorGap (default, independent of couplingZ), "
+      "fixedCoreGap, autoEnvelope (present +Y/-Y layers), or stackEnvelope (v1 formula).");
+
   fSourceDistanceCmd = new G4UIcmdWithADoubleAndUnit("/detector/sourceDistance", this);
   fSourceDistanceCmd->SetDefaultUnit("mm");
 
   fCouplingProfileCmd = new G4UIcmdWithAString("/detector/couplingProfile", this);
   fCouplingProfileCmd->SetCandidates("PDMS_Generic");
-  fCouplingProfileCmd->SetGuidance(
-      "Curated bulk-material profile for optical coupling. R2D enables PDMS_Generic only.");
+  fCouplingProfileCmd->SetGuidance("Curated bulk-material profile for optical coupling.");
 
   fCouplingFileCmd = new G4UIcmdWithAString("/detector/couplingFile", this);
-  fCouplingFileCmd->SetGuidance(
-      "Legacy expert override of the active coupling profile RINDEX dataset.");
+  fCouplingFileCmd->SetGuidance("Expert override of the active coupling profile RINDEX dataset.");
 
-  fWaterRayleighFileCmd =
-      new G4UIcmdWithAString("/detector/waterRayleighFile", this);
+  fWaterRayleighFileCmd = new G4UIcmdWithAString("/detector/waterRayleighFile", this);
   fWaterRayleighFileCmd->SetGuidance(
-      "Validation/expert override of Water_Default RAYLEIGH using a data/ basename. "
-      "Production Water_Default is unchanged unless this command is explicitly used.");
+      "Validation override of Water_Default RAYLEIGH using a data/ basename.");
 
-  fPmmaAbsFileCmd =
-      new G4UIcmdWithAString("/detector/pmmaAbsFile", this);
+  fPmmaAbsFileCmd = new G4UIcmdWithAString("/detector/pmmaAbsFile", this);
   fPmmaAbsFileCmd->SetGuidance(
-      "Validation/expert override of PMMA_SNO_A ABSLENGTH using a data/ basename. "
-      "Production PMMA_SNO_A is unchanged unless this command is explicitly used.");
+      "Validation override of PMMA_SNO_A ABSLENGTH using a data/ basename.");
 
   fSensorModeCmd = new G4UIcmdWithAString("/detector/sensorMode", this);
   fSensorModeCmd->SetCandidates("DirectSiPM SiPM ConcentratorInput");
@@ -172,13 +181,9 @@ DetectorMessenger::DetectorMessenger(DetectorConstruction* detector)
 
   fCoreBoundaryModeCmd = new G4UIcmdWithAString("/output/coreBoundaryMode", this);
   fCoreBoundaryModeCmd->SetCandidates("off firstExit");
-  fCoreBoundaryModeCmd->SetGuidance(
-      "Core-boundary optical recorder: off or firstExit (first successful Core transmission only).");
 
   fCoreBoundaryDetailCmd = new G4UIcmdWithAString("/output/coreBoundaryDetail", this);
   fCoreBoundaryDetailCmd->SetCandidates("basic phaseSpace");
-  fCoreBoundaryDetailCmd->SetGuidance(
-      "Core-boundary detail: basic stores position/direction/time/wavelength; phaseSpace also stores polarization.");
 
   fBoundaryDebugCmd = new G4UIcmdWithABool("/output/boundaryDebug", this);
 
@@ -203,6 +208,8 @@ DetectorMessenger::DetectorMessenger(DetectorConstruction* detector)
       static_cast<G4UIcommand*>(fLegacySipmPitchCmd),
       static_cast<G4UIcommand*>(fHoleSizeCmd),
       static_cast<G4UIcommand*>(fCouplingSizeCmd),
+      static_cast<G4UIcommand*>(fWrapCouplingSidesCmd),
+      static_cast<G4UIcommand*>(fCouplingWrapThicknessCmd),
       static_cast<G4UIcommand*>(fOuterShellThicknessCmd),
       static_cast<G4UIcommand*>(fUseOuterShellCmd),
       static_cast<G4UIcommand*>(fOuterShellProfileCmd),
@@ -211,30 +218,30 @@ DetectorMessenger::DetectorMessenger(DetectorConstruction* detector)
       static_cast<G4UIcommand*>(fTyvekThicknessCmd),
       static_cast<G4UIcommand*>(fLegacySiPMOffsetCmd),
       static_cast<G4UIcommand*>(fScintGapCmd),
+      static_cast<G4UIcommand*>(fScintGapModeCmd),
       static_cast<G4UIcommand*>(fSourceDistanceCmd),
       static_cast<G4UIcommand*>(fCouplingProfileCmd),
       static_cast<G4UIcommand*>(fSensorModeCmd),
       static_cast<G4UIcommand*>(fUniformGridCmd),
       static_cast<G4UIcommand*>(fPlaneGridCmd),
-      static_cast<G4UIcommand*>(fPlaneAutoCmd)}) {
+      static_cast<G4UIcommand*>(fPlaneAutoCmd),
+      static_cast<G4UIcommand*>(fCouplingFileCmd),
+      static_cast<G4UIcommand*>(fWaterRayleighFileCmd),
+      static_cast<G4UIcommand*>(fPmmaAbsFileCmd),
+      static_cast<G4UIcommand*>(fScintThresholdCmd),
+      static_cast<G4UIcommand*>(fCoincidenceWindowCmd),
+      static_cast<G4UIcommand*>(fIntegrationWindowCmd),
+      static_cast<G4UIcommand*>(fEventModeCmd),
+      static_cast<G4UIcommand*>(fIncidentDetailCmd),
+      static_cast<G4UIcommand*>(fPhotonBirthDetailCmd),
+      static_cast<G4UIcommand*>(fCoreBoundaryModeCmd),
+      static_cast<G4UIcommand*>(fCoreBoundaryDetailCmd),
+      static_cast<G4UIcommand*>(fBoundaryDebugCmd),
+      static_cast<G4UIcommand*>(fMaxBouncesCmd),
+      static_cast<G4UIcommand*>(fFileNameCmd),
+      static_cast<G4UIcommand*>(fCompressionCmd)}) {
     cmd->AvailableForStates(G4State_PreInit, G4State_Idle);
   }
-
-  fCouplingFileCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fWaterRayleighFileCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fPmmaAbsFileCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fScintThresholdCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fCoincidenceWindowCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fIntegrationWindowCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fEventModeCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fIncidentDetailCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fPhotonBirthDetailCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fCoreBoundaryModeCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fCoreBoundaryDetailCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fBoundaryDebugCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fMaxBouncesCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fFileNameCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-  fCompressionCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
 }
 
 DetectorMessenger::~DetectorMessenger() {
@@ -248,6 +255,8 @@ DetectorMessenger::~DetectorMessenger() {
   delete fLegacySipmPitchCmd;
   delete fHoleSizeCmd;
   delete fCouplingSizeCmd;
+  delete fWrapCouplingSidesCmd;
+  delete fCouplingWrapThicknessCmd;
   delete fOuterShellThicknessCmd;
   delete fUseOuterShellCmd;
   delete fOuterShellProfileCmd;
@@ -256,6 +265,7 @@ DetectorMessenger::~DetectorMessenger() {
   delete fTyvekThicknessCmd;
   delete fLegacySiPMOffsetCmd;
   delete fScintGapCmd;
+  delete fScintGapModeCmd;
   delete fSourceDistanceCmd;
   delete fCouplingProfileCmd;
   delete fCouplingFileCmd;
@@ -294,9 +304,6 @@ G4bool DetectorMessenger::GeometryChangeAllowed() const {
 
 void DetectorMessenger::GeometryChanged() const {
   if (G4StateManager::GetStateManager()->GetCurrentState() == G4State_Idle) {
-    // Geant4 <= 11.3 does not clear these pointer tables in ReinitializeGeometry().
-    // Cleaning explicitly is also harmless on newer releases because the tables are
-    // simply empty when ReinitializeGeometry() performs its own cleanup.
     G4LogicalBorderSurface::CleanSurfaceTable();
     G4LogicalSkinSurface::CleanSurfaceTable();
     G4RunManager::GetRunManager()->ReinitializeGeometry();
@@ -309,12 +316,14 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
       command == fCoreProfileCmd || command == fCoreSizeCmd || command == fScintSizeCmd ||
       command == fReadoutSizeCmd || command == fLegacySipmSizeCmd || command == fLegacySipmPitchCmd ||
       command == fHoleSizeCmd || command == fCouplingSizeCmd ||
+      command == fWrapCouplingSidesCmd || command == fCouplingWrapThicknessCmd ||
       command == fOuterShellThicknessCmd || command == fUseOuterShellCmd ||
       command == fOuterShellProfileCmd ||
       command == fLegacyAcrylicThicknessCmd || command == fLegacyUseAcrylicShellCmd ||
       command == fTyvekThicknessCmd || command == fLegacySiPMOffsetCmd ||
-      command == fScintGapCmd || command == fSourceDistanceCmd ||
-      command == fCouplingProfileCmd || command == fSensorModeCmd || command == fUniformGridCmd ||
+      command == fScintGapCmd || command == fScintGapModeCmd ||
+      command == fSourceDistanceCmd || command == fCouplingProfileCmd ||
+      command == fSensorModeCmd || command == fUniformGridCmd ||
       command == fPlaneGridCmd || command == fPlaneAutoCmd;
 
   if (geometryCommand && !GeometryChangeAllowed()) {
@@ -322,10 +331,6 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
     return;
   }
 
-  // Material-property mutation after initialization is allowed only in a
-  // sequential Idle session.  In MT production, shared material tables and
-  // worker physics state make between-run mutation easy to misinterpret; use
-  // a new process/configuration instead (same policy as geometry scans).
   if ((command == fCouplingFileCmd || command == fWaterRayleighFileCmd ||
        command == fPmmaAbsFileCmd) &&
       G4StateManager::GetStateManager()->GetCurrentState() == G4State_Idle &&
@@ -344,6 +349,8 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
   else if (command == fLegacySipmPitchCmd) fDetector->SetSipmPitch(fLegacySipmPitchCmd->GetNewDoubleValue(value));
   else if (command == fHoleSizeCmd) fDetector->SetTyvekHoleSize(fHoleSizeCmd->GetNew3VectorValue(value));
   else if (command == fCouplingSizeCmd) fDetector->SetCouplingSize(fCouplingSizeCmd->GetNew3VectorValue(value));
+  else if (command == fWrapCouplingSidesCmd) fDetector->SetWrapCouplingSides(fWrapCouplingSidesCmd->GetNewBoolValue(value));
+  else if (command == fCouplingWrapThicknessCmd) fDetector->SetCouplingWrapThickness(fCouplingWrapThicknessCmd->GetNewDoubleValue(value));
   else if (command == fOuterShellThicknessCmd) fDetector->SetOuterShellThickness(fOuterShellThicknessCmd->GetNewDoubleValue(value));
   else if (command == fUseOuterShellCmd) fDetector->SetUseOuterShell(fUseOuterShellCmd->GetNewBoolValue(value));
   else if (command == fOuterShellProfileCmd) fDetector->SetOuterShellProfile(value);
@@ -352,6 +359,7 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
   else if (command == fTyvekThicknessCmd) fDetector->SetTyvekThickness(fTyvekThicknessCmd->GetNewDoubleValue(value));
   else if (command == fLegacySiPMOffsetCmd) fDetector->SetSiPMOffsetY(fLegacySiPMOffsetCmd->GetNewDoubleValue(value));
   else if (command == fScintGapCmd) fDetector->SetScintGap(fScintGapCmd->GetNewDoubleValue(value));
+  else if (command == fScintGapModeCmd) fDetector->SetScintGapMode(value);
   else if (command == fSourceDistanceCmd) fDetector->SetSourceDistance(fSourceDistanceCmd->GetNewDoubleValue(value));
   else if (command == fCouplingProfileCmd) fDetector->SetCouplingProfile(value);
   else if (command == fWaterRayleighFileCmd) fDetector->SetWaterRayleighFile(value);
@@ -368,8 +376,7 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
       return;
     }
     fDetector->SetUniformGrid(nU, nV, pitchU*mm, pitchV*mm);
-  }
-  else if (command == fPlaneGridCmd) {
+  } else if (command == fPlaneGridCmd) {
     std::istringstream input(value);
     G4String faceToken, enabledToken, extra;
     G4int nU = 0, nV = 0;
@@ -390,8 +397,7 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
       return;
     }
     fDetector->SetPlaneGrid(face, *enabled, nU, nV, pitchU*mm, pitchV*mm, offsetU*mm, offsetV*mm);
-  }
-  else if (command == fPlaneAutoCmd) {
+  } else if (command == fPlaneAutoCmd) {
     std::istringstream input(value);
     G4String faceToken, enabledToken, extra;
     G4double gapU = 0, gapV = 0, marginU = 0, marginV = 0;

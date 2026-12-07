@@ -1,12 +1,21 @@
-/vis/open OGL 800x800-0+0
-/vis/viewer/set/background 0.2 0.2 0.2
+# Use the default interactive driver or G4VIS_DEFAULT_DRIVER if set.
+/vis/open
+/vis/viewer/set/background 0.08 0.09 0.12
 /vis/viewer/set/autoRefresh false
 /vis/verbose warnings
-
 /vis/drawVolume
+
+# Acrylic blue, SiPM gold, PDMS teal, Tyvek white and paddles green.
+/vis/geometry/set/colour CoreBox 0 0.20 0.52 0.94 0.25
+/vis/geometry/set/colour SensorBox 0 1.00 0.64 0.18 0.38
+/vis/geometry/set/colour CouplingBox 0 0.20 0.78 0.72 0.30
+/vis/geometry/set/colour TyvekLogic 0 0.97 0.97 0.97 1.00
+# Draw the thin Boolean shell as points so its remaining edges are visible.
+/vis/geometry/set/forceCloud TyvekLogic 0 true 12000
+/vis/geometry/set/colour ScintTopLogic 0 0.28 0.80 0.42 0.32
+/vis/geometry/set/colour ScintBottomLogic 0 0.28 0.80 0.42 0.32
 /vis/viewer/set/style surface
-/vis/viewer/set/hiddenEdge true
-/vis/viewer/set/lineSegmentsPerCircle 100
+/vis/viewer/set/viewpointVector 1 0.55 1
 
 /vis/scene/add/trajectories smooth
 /vis/modeling/trajectories/create/drawByParticleID
@@ -16,11 +25,8 @@
 /vis/modeling/trajectories/drawByParticleID-0/set gamma yellow
 /vis/modeling/trajectories/drawByParticleID-0/set e- green
 /vis/modeling/trajectories/drawByParticleID-0/set e+ green
-/vis/modeling/trajectories/drawByParticleID-0/default/setDrawStepPts true
-/vis/modeling/trajectories/drawByParticleID-0/default/setStepPtsSize 3
-/vis/scene/endOfEventAction accumulate 20
-/vis/scene/add/axes
+/vis/scene/endOfEventAction refresh
+/vis/scene/add/axes -38 -55 -32 18 mm
 /vis/scene/add/eventID
-/vis/viewer/set/culling global false
 /vis/viewer/set/autoRefresh true
-/vis/viewer/refresh
+/vis/viewer/rebuild

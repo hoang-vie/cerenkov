@@ -22,13 +22,72 @@
 #include "Randomize.hh"
 
 #include <string>
+#include <utility>
 
 namespace {
 G4bool IsSingleWriterWorker() {
   return !G4Threading::IsMultithreadedApplication() ||
          (!G4Threading::IsMasterThread() && G4Threading::G4GetThreadId() == 0);
 }
+
+void CreateRoleColumns(G4AnalysisManager* am, const G4String& prefix) {
+  am->CreateNtupleSColumn(prefix + "Profile");
+  am->CreateNtupleSColumn(prefix + "ProfileG4Material");
+  am->CreateNtupleSColumn(prefix + "ProfileRindexDataset");
+  am->CreateNtupleSColumn(prefix + "ProfileAbsDataset");
+  am->CreateNtupleSColumn(prefix + "ProfileRayleighDataset");
+  am->CreateNtupleFColumn(prefix + "ProfileRindexValidMin_nm");
+  am->CreateNtupleFColumn(prefix + "ProfileRindexValidMax_nm");
+  am->CreateNtupleFColumn(prefix + "ProfileAbsValidMin_nm");
+  am->CreateNtupleFColumn(prefix + "ProfileAbsValidMax_nm");
+  am->CreateNtupleFColumn(prefix + "ProfileRayleighValidMin_nm");
+  am->CreateNtupleFColumn(prefix + "ProfileRayleighValidMax_nm");
+  am->CreateNtupleSColumn(prefix + "ProfileRindexStatus");
+  am->CreateNtupleSColumn(prefix + "ProfileAbsStatus");
+  am->CreateNtupleSColumn(prefix + "ProfileRayleighStatus");
+  am->CreateNtupleSColumn(prefix + "ProfileOutOfRangePolicy");
 }
+
+void FillRoleColumns(G4AnalysisManager* am,
+                     G4int ntupleID,
+                     G4int startCol,
+                     const MaterialProfile* profile,
+                     const DetectorConstruction* det) {
+  const auto rangeOrUnset = [&](const G4String& dataset) -> std::pair<G4double, G4double> {
+    if (dataset.empty()) return {-1.0, -1.0};
+    return det->GetDatasetWavelengthRange(dataset);
+  };
+  const auto rindexRange = rangeOrUnset(profile ? profile->rindexDataset : "");
+  const auto absRange = rangeOrUnset(profile ? profile->absDataset : "");
+  const auto rayleighRange = rangeOrUnset(profile ? profile->rayleighDataset : "");
+
+  am->FillNtupleSColumn(ntupleID, startCol + 0, profile ? profile->profileName : "");
+  am->FillNtupleSColumn(ntupleID, startCol + 1,
+      (profile && profile->material) ? profile->material->GetName() : "");
+  am->FillNtupleSColumn(ntupleID, startCol + 2, profile ? profile->rindexDataset : "");
+  am->FillNtupleSColumn(ntupleID, startCol + 3, profile ? profile->absDataset : "");
+  am->FillNtupleSColumn(ntupleID, startCol + 4, profile ? profile->rayleighDataset : "");
+  am->FillNtupleFColumn(ntupleID, startCol + 5, static_cast<G4float>(rindexRange.first));
+  am->FillNtupleFColumn(ntupleID, startCol + 6, static_cast<G4float>(rindexRange.second));
+  am->FillNtupleFColumn(ntupleID, startCol + 7, static_cast<G4float>(absRange.first));
+  am->FillNtupleFColumn(ntupleID, startCol + 8, static_cast<G4float>(absRange.second));
+  am->FillNtupleFColumn(ntupleID, startCol + 9, static_cast<G4float>(rayleighRange.first));
+  am->FillNtupleFColumn(ntupleID, startCol + 10, static_cast<G4float>(rayleighRange.second));
+  am->FillNtupleSColumn(ntupleID, startCol + 11, profile ? profile->rindexStatus : "");
+  am->FillNtupleSColumn(ntupleID, startCol + 12, profile ? profile->absStatus : "");
+  am->FillNtupleSColumn(ntupleID, startCol + 13, profile ? profile->rayleighStatus : "");
+  am->FillNtupleSColumn(ntupleID, startCol + 14, profile ? profile->outOfRangePolicy : "");
+}
+
+std::pair<G4double, G4double> MeasuredAbsRangeOrUnset(const MaterialProfile* profile) {
+  if (!profile ||
+      profile->absMeasuredMinNm <= 0.0 ||
+      profile->absMeasuredMaxNm <= profile->absMeasuredMinNm) {
+    return {-1.0, -1.0};
+  }
+  return {profile->absMeasuredMinNm, profile->absMeasuredMaxNm};
+}
+}  // namespace
 
 RunAction::RunAction() {
   auto* am = G4AnalysisManager::Instance();
@@ -155,8 +214,6 @@ RunAction::RunAction() {
   am->CreateNtupleFColumn("FirstRayleighTrackLength_mm");
   am->CreateNtupleFColumn("EndTrackLength_mm");
   am->CreateNtupleIColumn("AcrylicAbsOutOfRange");
-  // Appended for backward-compatible column numbering. For Cerenkov photons
-  // this is the exact step-average beta used by G4Cerenkov angle sampling.
   am->CreateNtupleFColumn("EmitterBeta");
   am->FinishNtuple(kPhoton);
 
@@ -306,65 +363,14 @@ RunAction::RunAction() {
   am->CreateNtupleSColumn("SensorPDEOperatingPoint");
   am->CreateNtupleSColumn("OpticalDataFingerprint_FNV1a64");
 
-  // general-v1.8: additive profile-aware metadata.  Columns 0..98 above are
-  // deliberately preserved byte-for-byte in name/order/type for v1.6 analysis
-  // compatibility; generic material-role provenance starts at column 99.
+  // general-v1.8: additive profile-aware metadata (columns 99..153).
   am->CreateNtupleSColumn("MaterialProfileRegistryVersion");             // 99
   am->CreateNtupleSColumn("LegacyRunConfigCompatibility");               // 100
-
-  am->CreateNtupleSColumn("CoreProfile");                                // 101
-  am->CreateNtupleSColumn("CoreProfileG4Material");                       // 102
-  am->CreateNtupleSColumn("CoreProfileRindexDataset");                    // 103
-  am->CreateNtupleSColumn("CoreProfileAbsDataset");                       // 104
-  am->CreateNtupleSColumn("CoreProfileRayleighDataset");                  // 105
-  am->CreateNtupleFColumn("CoreProfileRindexValidMin_nm");                // 106
-  am->CreateNtupleFColumn("CoreProfileRindexValidMax_nm");                // 107
-  am->CreateNtupleFColumn("CoreProfileAbsValidMin_nm");                   // 108
-  am->CreateNtupleFColumn("CoreProfileAbsValidMax_nm");                   // 109
-  am->CreateNtupleFColumn("CoreProfileRayleighValidMin_nm");              // 110
-  am->CreateNtupleFColumn("CoreProfileRayleighValidMax_nm");              // 111
-  am->CreateNtupleSColumn("CoreProfileRindexStatus");                     // 112
-  am->CreateNtupleSColumn("CoreProfileAbsStatus");                        // 113
-  am->CreateNtupleSColumn("CoreProfileRayleighStatus");                   // 114
-  am->CreateNtupleSColumn("CoreProfileOutOfRangePolicy");                 // 115
-
+  CreateRoleColumns(am, "Core");                                         // 101..115
   am->CreateNtupleIColumn("UseOuterShell");                               // 116
   am->CreateNtupleFColumn("OuterShellThickness_mm");                      // 117
-  am->CreateNtupleSColumn("OuterShellProfile");                           // 118
-  am->CreateNtupleSColumn("OuterShellProfileG4Material");                 // 119
-  am->CreateNtupleSColumn("OuterShellProfileRindexDataset");              // 120
-  am->CreateNtupleSColumn("OuterShellProfileAbsDataset");                 // 121
-  am->CreateNtupleSColumn("OuterShellProfileRayleighDataset");            // 122
-  am->CreateNtupleFColumn("OuterShellProfileRindexValidMin_nm");          // 123
-  am->CreateNtupleFColumn("OuterShellProfileRindexValidMax_nm");          // 124
-  am->CreateNtupleFColumn("OuterShellProfileAbsValidMin_nm");             // 125
-  am->CreateNtupleFColumn("OuterShellProfileAbsValidMax_nm");             // 126
-  am->CreateNtupleFColumn("OuterShellProfileRayleighValidMin_nm");        // 127
-  am->CreateNtupleFColumn("OuterShellProfileRayleighValidMax_nm");        // 128
-  am->CreateNtupleSColumn("OuterShellProfileRindexStatus");               // 129
-  am->CreateNtupleSColumn("OuterShellProfileAbsStatus");                  // 130
-  am->CreateNtupleSColumn("OuterShellProfileRayleighStatus");             // 131
-  am->CreateNtupleSColumn("OuterShellProfileOutOfRangePolicy");           // 132
-
-  am->CreateNtupleSColumn("CouplingProfile");                             // 133
-  am->CreateNtupleSColumn("CouplingProfileG4Material");                   // 134
-  am->CreateNtupleSColumn("CouplingProfileRindexDataset");                // 135
-  am->CreateNtupleSColumn("CouplingProfileAbsDataset");                   // 136
-  am->CreateNtupleSColumn("CouplingProfileRayleighDataset");              // 137
-  am->CreateNtupleFColumn("CouplingProfileRindexValidMin_nm");            // 138
-  am->CreateNtupleFColumn("CouplingProfileRindexValidMax_nm");            // 139
-  am->CreateNtupleFColumn("CouplingProfileAbsValidMin_nm");               // 140
-  am->CreateNtupleFColumn("CouplingProfileAbsValidMax_nm");               // 141
-  am->CreateNtupleFColumn("CouplingProfileRayleighValidMin_nm");          // 142
-  am->CreateNtupleFColumn("CouplingProfileRayleighValidMax_nm");          // 143
-  am->CreateNtupleSColumn("CouplingProfileRindexStatus");                 // 144
-  am->CreateNtupleSColumn("CouplingProfileAbsStatus");                    // 145
-  am->CreateNtupleSColumn("CouplingProfileRayleighStatus");               // 146
-  am->CreateNtupleSColumn("CouplingProfileOutOfRangePolicy");             // 147
-
-  // general-v1.8: explicitly declared empirical ABS validity.
-  // Existing *AbsValidMin/Max fields remain the numerical/tabulated
-  // transport-support range of the active dataset.
+  CreateRoleColumns(am, "OuterShell");                                   // 118..132
+  CreateRoleColumns(am, "Coupling");                                     // 133..147
   am->CreateNtupleFColumn("CoreProfileAbsMeasuredMin_nm");                  // 148
   am->CreateNtupleFColumn("CoreProfileAbsMeasuredMax_nm");                  // 149
   am->CreateNtupleFColumn("OuterShellProfileAbsMeasuredMin_nm");            // 150
@@ -372,17 +378,21 @@ RunAction::RunAction() {
   am->CreateNtupleFColumn("CouplingProfileAbsMeasuredMin_nm");              // 152
   am->CreateNtupleFColumn("CouplingProfileAbsMeasuredMax_nm");              // 153
 
-  // general-v1.9: append-only Core-boundary recorder metadata.  The complete
-  // v1.8 RunConfig prefix (columns 0..153) remains unchanged.
+  // general-v1.9: append-only Core-boundary recorder metadata (154..156).
   am->CreateNtupleSColumn("CoreBoundaryMode");                              // 154
   am->CreateNtupleSColumn("CoreBoundaryDetail");                            // 155
   am->CreateNtupleSColumn("CoreBoundarySemantic");                          // 156
 
-  // general-v1.10: append-only build/source provenance.  The complete v1.9
-  // RunConfig prefix (columns 0..156) remains unchanged.
+  // general-v1.10: append-only build/source provenance (157..159).
   am->CreateNtupleSColumn("GitCommit");                                     // 157
   am->CreateNtupleSColumn("GitBranch");                                     // 158
   am->CreateNtupleIColumn("GitDirty");                                      // 159
+
+  // general-v1.11: append-only flexible geometry/generator controls (160..163).
+  am->CreateNtupleSColumn("ScintGapMode");                                  // 160
+  am->CreateNtupleIColumn("WrapCouplingSides");                             // 161
+  am->CreateNtupleFColumn("CouplingWrapThickness_mm");                      // 162
+  am->CreateNtupleSColumn("CRYAxisMode");                                   // 163
 
   am->FinishNtuple(kRunConfig);
 
@@ -509,7 +519,6 @@ RunAction::RunAction() {
   am->CreateNtupleFColumn("PolY");
   am->CreateNtupleFColumn("PolZ");
   am->FinishNtuple(kCoreBoundaryCrossing);
-
 }
 
 RunAction::~RunAction() = default;
@@ -569,8 +578,6 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
   am->FillNtupleFColumn(kRunConfig,13,coupling.z()/mm);
   am->FillNtupleFColumn(kRunConfig,14,hole.x()/mm);
   am->FillNtupleFColumn(kRunConfig,15,hole.y()/mm);
-  // R1 keeps legacy RunConfig column names/indices unchanged for regression.
-  // Values are sourced from the new generic outer-shell API.
   am->FillNtupleFColumn(kRunConfig,16,det->GetOuterShellThickness()/mm);
   am->FillNtupleFColumn(kRunConfig,17,det->GetTyvekThickness()/mm);
   am->FillNtupleFColumn(kRunConfig,18,det->GetScintGap()/mm);
@@ -606,11 +613,11 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
   am->FillNtupleSColumn(kRunConfig,48,det->GetSensorPdeDataset());
 
   G4ThreeVector gunPos;
-  G4ThreeVector gunDir(0.,-1.,0.);
+  G4ThreeVector gunDir(0., -1., 0.);
   G4double gunEnergy = 0.0;
   G4double gunTime = 0.0;
   G4bool gunAutoY = false;
-  G4ThreeVector gunPol(1.,0.,0.);
+  G4ThreeVector gunPol(1., 0., 0.);
   G4String gunParticle;
   if (gen) {
     gunPos = gen->GetGunPosition();
@@ -649,7 +656,7 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
   const G4double defaultCut = physics ? physics->GetDefaultCutValue() : -1.0;
   const auto* optical = G4OpticalParameters::Instance();
 
-  am->FillNtupleSColumn(kRunConfig,62,"general-v1.10");
+  am->FillNtupleSColumn(kRunConfig,62,"general-v1.11");
   am->FillNtupleIColumn(kRunConfig,63,nThreads);
   am->FillNtupleSColumn(kRunConfig,64,"CLHEP::RanecuEngine");
   am->FillNtupleSColumn(kRunConfig,65,"1.7");
@@ -662,6 +669,7 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
   am->FillNtupleIColumn(kRunConfig,72,optical->GetProcessActivation("OpBoundary") ? 1 : 0);
   am->FillNtupleIColumn(kRunConfig,73,optical->GetProcessActivation("OpWLS") ? 1 : 0);
   am->FillNtupleIColumn(kRunConfig,74,optical->GetProcessActivation("OpWLS2") ? 1 : 0);
+
   const auto acrAbsRange = det->GetDatasetWavelengthRange(det->GetAcrylicAbsDataset());
   const auto acrRindexRange = det->GetDatasetWavelengthRange(det->GetAcrylicRindexDataset());
   const auto coupRindexRange = det->GetDatasetWavelengthRange(det->GetCouplingRindexDataset());
@@ -670,49 +678,10 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
   const auto waterAbsRange = det->GetDatasetWavelengthRange(det->GetWaterAbsDataset());
   const auto waterRayleighRange = det->GetDatasetWavelengthRange(det->GetWaterRayleighDataset());
 
-  // Profile-aware role metadata.  Empty optional datasets are represented by
-  // empty strings and validity range (-1,-1), rather than being passed to the
-  // file-range loader.
   const auto* waterProfile = det->GetMaterialProfile("Water_Default");
   const auto* coreProfile = det->GetMaterialProfile(det->GetCoreProfileName());
   const auto* shellProfile = det->GetMaterialProfile(det->GetOuterShellProfileName());
   const auto* couplingProfile = det->GetMaterialProfile(det->GetCouplingProfileName());
-  const auto rangeOrUnset = [&](const G4String& dataset) -> std::pair<G4double,G4double> {
-    if (dataset.empty()) return {-1.0, -1.0};
-    return det->GetDatasetWavelengthRange(dataset);
-  };
-  const auto coreRindexRange = rangeOrUnset(coreProfile ? coreProfile->rindexDataset : "");
-  const auto coreAbsRange = rangeOrUnset(coreProfile ? coreProfile->absDataset : "");
-  const auto coreRayleighRange = rangeOrUnset(coreProfile ? coreProfile->rayleighDataset : "");
-  const auto shellRindexRange = rangeOrUnset(shellProfile ? shellProfile->rindexDataset : "");
-  const auto shellAbsRange = rangeOrUnset(shellProfile ? shellProfile->absDataset : "");
-  const auto shellRayleighRange = rangeOrUnset(shellProfile ? shellProfile->rayleighDataset : "");
-  const auto couplingProfileRindexRange =
-      rangeOrUnset(couplingProfile ? couplingProfile->rindexDataset : "");
-  const auto couplingProfileAbsRange =
-      rangeOrUnset(couplingProfile ? couplingProfile->absDataset : "");
-  const auto couplingProfileRayleighRange =
-      rangeOrUnset(couplingProfile ? couplingProfile->rayleighDataset : "");
-
-  // Explicit empirical validity is distinct from numerical dataset support.
-  // Do NOT fall back to the dataset range here: (-1,-1) means that the
-  // profile has not declared a measured ABS domain.
-  const auto measuredAbsRangeOrUnset =
-      [](const MaterialProfile* profile) -> std::pair<G4double,G4double> {
-    if (!profile ||
-        profile->absMeasuredMinNm <= 0.0 ||
-        profile->absMeasuredMaxNm <= profile->absMeasuredMinNm) {
-      return {-1.0, -1.0};
-    }
-    return {profile->absMeasuredMinNm, profile->absMeasuredMaxNm};
-  };
-
-  const auto coreAbsMeasuredRange =
-      measuredAbsRangeOrUnset(coreProfile);
-  const auto shellAbsMeasuredRange =
-      measuredAbsRangeOrUnset(shellProfile);
-  const auto couplingAbsMeasuredRange =
-      measuredAbsRangeOrUnset(couplingProfile);
 
   am->FillNtupleFColumn(kRunConfig,75,static_cast<G4float>(acrAbsRange.first));
   am->FillNtupleFColumn(kRunConfig,76,static_cast<G4float>(acrAbsRange.second));
@@ -741,74 +710,21 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
 
   am->FillNtupleSColumn(kRunConfig,99,det->GetMaterialProfileRegistryVersion());
   am->FillNtupleSColumn(kRunConfig,100,"general-v1.6 RunConfig columns 0-98 preserved");
-
-  am->FillNtupleSColumn(kRunConfig,101,coreProfile ? coreProfile->profileName : "");
-  am->FillNtupleSColumn(kRunConfig,102,
-      (coreProfile && coreProfile->material) ? coreProfile->material->GetName() : "");
-  am->FillNtupleSColumn(kRunConfig,103,coreProfile ? coreProfile->rindexDataset : "");
-  am->FillNtupleSColumn(kRunConfig,104,coreProfile ? coreProfile->absDataset : "");
-  am->FillNtupleSColumn(kRunConfig,105,coreProfile ? coreProfile->rayleighDataset : "");
-  am->FillNtupleFColumn(kRunConfig,106,static_cast<G4float>(coreRindexRange.first));
-  am->FillNtupleFColumn(kRunConfig,107,static_cast<G4float>(coreRindexRange.second));
-  am->FillNtupleFColumn(kRunConfig,108,static_cast<G4float>(coreAbsRange.first));
-  am->FillNtupleFColumn(kRunConfig,109,static_cast<G4float>(coreAbsRange.second));
-  am->FillNtupleFColumn(kRunConfig,110,static_cast<G4float>(coreRayleighRange.first));
-  am->FillNtupleFColumn(kRunConfig,111,static_cast<G4float>(coreRayleighRange.second));
-  am->FillNtupleSColumn(kRunConfig,112,coreProfile ? coreProfile->rindexStatus : "");
-  am->FillNtupleSColumn(kRunConfig,113,coreProfile ? coreProfile->absStatus : "");
-  am->FillNtupleSColumn(kRunConfig,114,coreProfile ? coreProfile->rayleighStatus : "");
-  am->FillNtupleSColumn(kRunConfig,115,coreProfile ? coreProfile->outOfRangePolicy : "");
-
+  FillRoleColumns(am, kRunConfig, 101, coreProfile, det);
   am->FillNtupleIColumn(kRunConfig,116,det->GetUseOuterShell()?1:0);
   am->FillNtupleFColumn(kRunConfig,117,det->GetOuterShellThickness()/mm);
-  am->FillNtupleSColumn(kRunConfig,118,shellProfile ? shellProfile->profileName : "");
-  am->FillNtupleSColumn(kRunConfig,119,
-      (shellProfile && shellProfile->material) ? shellProfile->material->GetName() : "");
-  am->FillNtupleSColumn(kRunConfig,120,shellProfile ? shellProfile->rindexDataset : "");
-  am->FillNtupleSColumn(kRunConfig,121,shellProfile ? shellProfile->absDataset : "");
-  am->FillNtupleSColumn(kRunConfig,122,shellProfile ? shellProfile->rayleighDataset : "");
-  am->FillNtupleFColumn(kRunConfig,123,static_cast<G4float>(shellRindexRange.first));
-  am->FillNtupleFColumn(kRunConfig,124,static_cast<G4float>(shellRindexRange.second));
-  am->FillNtupleFColumn(kRunConfig,125,static_cast<G4float>(shellAbsRange.first));
-  am->FillNtupleFColumn(kRunConfig,126,static_cast<G4float>(shellAbsRange.second));
-  am->FillNtupleFColumn(kRunConfig,127,static_cast<G4float>(shellRayleighRange.first));
-  am->FillNtupleFColumn(kRunConfig,128,static_cast<G4float>(shellRayleighRange.second));
-  am->FillNtupleSColumn(kRunConfig,129,shellProfile ? shellProfile->rindexStatus : "");
-  am->FillNtupleSColumn(kRunConfig,130,shellProfile ? shellProfile->absStatus : "");
-  am->FillNtupleSColumn(kRunConfig,131,shellProfile ? shellProfile->rayleighStatus : "");
-  am->FillNtupleSColumn(kRunConfig,132,shellProfile ? shellProfile->outOfRangePolicy : "");
+  FillRoleColumns(am, kRunConfig, 118, shellProfile, det);
+  FillRoleColumns(am, kRunConfig, 133, couplingProfile, det);
 
-  am->FillNtupleSColumn(kRunConfig,133,couplingProfile ? couplingProfile->profileName : "");
-  am->FillNtupleSColumn(kRunConfig,134,
-      (couplingProfile && couplingProfile->material) ? couplingProfile->material->GetName() : "");
-  am->FillNtupleSColumn(kRunConfig,135,couplingProfile ? couplingProfile->rindexDataset : "");
-  am->FillNtupleSColumn(kRunConfig,136,couplingProfile ? couplingProfile->absDataset : "");
-  am->FillNtupleSColumn(kRunConfig,137,couplingProfile ? couplingProfile->rayleighDataset : "");
-  am->FillNtupleFColumn(kRunConfig,138,static_cast<G4float>(couplingProfileRindexRange.first));
-  am->FillNtupleFColumn(kRunConfig,139,static_cast<G4float>(couplingProfileRindexRange.second));
-  am->FillNtupleFColumn(kRunConfig,140,static_cast<G4float>(couplingProfileAbsRange.first));
-  am->FillNtupleFColumn(kRunConfig,141,static_cast<G4float>(couplingProfileAbsRange.second));
-  am->FillNtupleFColumn(kRunConfig,142,static_cast<G4float>(couplingProfileRayleighRange.first));
-  am->FillNtupleFColumn(kRunConfig,143,static_cast<G4float>(couplingProfileRayleighRange.second));
-  am->FillNtupleSColumn(kRunConfig,144,couplingProfile ? couplingProfile->rindexStatus : "");
-  am->FillNtupleSColumn(kRunConfig,145,couplingProfile ? couplingProfile->absStatus : "");
-  am->FillNtupleSColumn(kRunConfig,146,couplingProfile ? couplingProfile->rayleighStatus : "");
-  am->FillNtupleSColumn(kRunConfig,147,couplingProfile ? couplingProfile->outOfRangePolicy : "");
-
-  am->FillNtupleFColumn(
-      kRunConfig,148,static_cast<G4float>(coreAbsMeasuredRange.first));
-  am->FillNtupleFColumn(
-      kRunConfig,149,static_cast<G4float>(coreAbsMeasuredRange.second));
-
-  am->FillNtupleFColumn(
-      kRunConfig,150,static_cast<G4float>(shellAbsMeasuredRange.first));
-  am->FillNtupleFColumn(
-      kRunConfig,151,static_cast<G4float>(shellAbsMeasuredRange.second));
-
-  am->FillNtupleFColumn(
-      kRunConfig,152,static_cast<G4float>(couplingAbsMeasuredRange.first));
-  am->FillNtupleFColumn(
-      kRunConfig,153,static_cast<G4float>(couplingAbsMeasuredRange.second));
+  const auto coreAbsMeasuredRange = MeasuredAbsRangeOrUnset(coreProfile);
+  const auto shellAbsMeasuredRange = MeasuredAbsRangeOrUnset(shellProfile);
+  const auto couplingAbsMeasuredRange = MeasuredAbsRangeOrUnset(couplingProfile);
+  am->FillNtupleFColumn(kRunConfig,148,static_cast<G4float>(coreAbsMeasuredRange.first));
+  am->FillNtupleFColumn(kRunConfig,149,static_cast<G4float>(coreAbsMeasuredRange.second));
+  am->FillNtupleFColumn(kRunConfig,150,static_cast<G4float>(shellAbsMeasuredRange.first));
+  am->FillNtupleFColumn(kRunConfig,151,static_cast<G4float>(shellAbsMeasuredRange.second));
+  am->FillNtupleFColumn(kRunConfig,152,static_cast<G4float>(couplingAbsMeasuredRange.first));
+  am->FillNtupleFColumn(kRunConfig,153,static_cast<G4float>(couplingAbsMeasuredRange.second));
 
   am->FillNtupleSColumn(kRunConfig,154,det->GetCoreBoundaryMode());
   am->FillNtupleSColumn(kRunConfig,155,det->GetCoreBoundaryDetail());
@@ -820,10 +736,18 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
   am->FillNtupleSColumn(kRunConfig,158,CherenkovBuildInfo::GitBranch);
   am->FillNtupleIColumn(kRunConfig,159,CherenkovBuildInfo::GitDirty);
 
+  am->FillNtupleSColumn(kRunConfig,160,det->GetScintGapMode());
+  am->FillNtupleIColumn(kRunConfig,161,det->GetWrapCouplingSides()?1:0);
+  am->FillNtupleFColumn(kRunConfig,162,
+      static_cast<G4float>(det->GetWrapCouplingSides()
+          ? det->EffectiveCouplingWrapThickness()/mm
+          : det->GetCouplingWrapThickness()/mm));
+  am->FillNtupleSColumn(kRunConfig,163,gen ? gen->GetCryAxisMode() : "legacySwap");
+
   am->AddNtupleRow(kRunConfig);
 
   const auto& planes = det->GetPlaneConfigs();
-  for (G4int face=0; face<6; ++face) {
+  for (G4int face = 0; face < 6; ++face) {
     const auto& p = planes[face];
     am->FillNtupleIColumn(kReadoutPlaneConfig,0,run->GetRunID());
     am->FillNtupleIColumn(kReadoutPlaneConfig,1,face);
@@ -882,10 +806,6 @@ void RunAction::EndOfRunAction(const G4Run* run) {
   const G4bool eventProcessingInstance =
       !G4Threading::IsMultithreadedApplication() || !IsMaster();
 
-  // ROOT ntuple rows are produced on event-processing workers and merged by
-  // G4AnalysisManager.  Do not FillNtuple... on the master: in ROOT ntuple
-  // merging mode the master owns the merge target rather than a fillable
-  // worker ntuple, which otherwise produces Analysis_W001 at end of run.
   if (eventProcessingInstance) {
     const auto* gen = dynamic_cast<const PrimaryGeneratorAction*>(
         G4RunManager::GetRunManager()->GetUserPrimaryGeneratorAction());
@@ -905,9 +825,6 @@ void RunAction::EndOfRunAction(const G4Run* run) {
     am->AddNtupleRow(kRunStatistics);
   }
 
-  // Keep the accumulables merged on the master for a correct global state and
-  // future run-level summaries, but the persisted RunStatistics totals are
-  // reconstructed by summing the per-worker rows above.
   if (IsMaster()) accum->Merge();
 
   const auto written = am->Write();

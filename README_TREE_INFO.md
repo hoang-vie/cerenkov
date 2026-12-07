@@ -1,5 +1,5 @@
-# ROOT tree / branch reference — general-v1.10
-> Baseline: **general-v1.10 framework metadata for the current simulation model**. This file follows the ntuple definitions in `src/RunAction.cc` and complements `SCHEMA.md`.
+# ROOT tree / branch reference — general-v1.11
+> Baseline: **general-v1.11 framework metadata for the current simulation model**. This file follows the ntuple definitions in `src/RunAction.cc` and complements `SCHEMA.md`.
 ## 1. How to think about the ROOT file
 All ntuples belong to one simulation run. Use IDs for joins; do not rely on ROOT row order. The most common join keys are:
 
@@ -262,9 +262,9 @@ Sparse per-event readout-channel aggregate.
 | 5 | `FirstIncidentTime_ns` | Float | Earliest incident time for this event/channel. |
 | 6 | `FirstDetectedTime_ns` | Float | Earliest detection time. |
 
-## `RunConfig` — 160 branches
+## `RunConfig` — 164 branches
 
-Run configuration and provenance. `general-v1.10` preserves the complete `general-v1.9` prefix (columns 0--156) unchanged and appends build/source provenance at columns 157--159: `GitCommit`, `GitBranch`, and `GitDirty`. `general-v1.9` had appended the Core-boundary recorder metadata at 154--156; the complete `general-v1.8` prefix (0--153) and older `general-v1.6` prefix (0--98) therefore remain backward-compatible.
+Run configuration and provenance. `general-v1.11` preserves the complete `general-v1.10` prefix (columns 0--159) unchanged and appends flexible geometry/generator controls at columns 160--163: `ScintGapMode`, `WrapCouplingSides`, `CouplingWrapThickness_mm`, and `CRYAxisMode`. Earlier prefixes (`general-v1.10` at 0--159, `general-v1.9` at 0--156, `general-v1.8` at 0--153, and `general-v1.6` at 0--98) therefore remain backward-compatible.
 
 | # | Branch | Type | Meaning / unit |
 |---:|---|---|---|
@@ -428,6 +428,10 @@ Run configuration and provenance. `general-v1.10` preserves the complete `genera
 | 157 | `GitCommit` | String | Full Git commit hash embedded at CMake configure time, or `unknown` when unavailable. |
 | 158 | `GitBranch` | String | Git branch embedded at CMake configure time, or `unknown` when unavailable. |
 | 159 | `GitDirty` | Int | 1 when the source working tree was dirty at CMake configure time; 0 otherwise. |
+| 160 | `ScintGapMode` | String | Scintillator gap reference: `fixedRadiatorGap` (default), `fixedCoreGap`, `autoEnvelope`, or `stackEnvelope`. |
+| 161 | `WrapCouplingSides` | Int | 1 when exposed side walls of coupling pads are enclosed by a Tyvek-surface collar; 0 otherwise. |
+| 162 | `CouplingWrapThickness_mm` | Float | Realized (when enabled) or configured coupling side-wrap thickness. |
+| 163 | `CRYAxisMode` | String | CRY axis mapping to Geant4: `legacySwap` (`(x,y)->(X,+Z)`, det=-1) or `rightHanded` (`(x,y)->(X,-Z)`, det=+1). |
 
 ## `ChannelMap` — 19 branches
 

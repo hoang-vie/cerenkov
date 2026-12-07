@@ -30,6 +30,7 @@ private:
   G4UIcmdWithAString* fInputCmd = nullptr;
   G4UIcmdWithoutParameter* fUpdateCmd = nullptr;
   G4UIcmdWithAString* fTimeModeCmd = nullptr;
+  G4UIcmdWithAString* fAxisModeCmd = nullptr;
 
   G4UIcmdWithAString* fModeCmd = nullptr;
   G4UIcmdWithAString* fParticleCmd = nullptr;

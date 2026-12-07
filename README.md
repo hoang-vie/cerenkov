@@ -1,16 +1,56 @@
-# Cerenkov
+# Cerenkov (v2)
 
-Cerenkov is a Geant4 simulation of Cherenkov light in a box detector. The
-examples use a water radiator, optional PMMA shell, PDMS coupling, Tyvek
-reflector, SiPM readout and a two-paddle energy-deposit trigger. You can use a
-particle gun or the CRY cosmic-ray generator.
+`Cerenkov` is a configurable Geant4 simulation of Cherenkov photon generation,
+optical transport, and readout response in a box detector. It supports a water
+or PMMA radiator (`Core`), an optional outer shell (`OuterShell`), optical
+coupling pads (`Coupling`), diffuse Tyvek reflectors (`Tyvek` and optional
+coupling side-wall collars `CouplingWrap`), six independent readout faces
+(`DirectSiPM` or `ConcentratorInput`), and a two-paddle energy-deposit trigger,
+with either a deterministic particle gun or the CRY 1.7 cosmic-ray shower
+generator.
+
+## Key Improvements in v2
+
+- **Modular optical & material management:** Separated material tables,
+  curated `MaterialProfile` capability checks, and deterministic FNV-1a-64
+  provenance fingerprinting into `OpticalDataManager`, unified photon energy
+  conversion via exact `h_Planck * c_light` (`OpticalUnits.hh`), and eliminated
+  duplicate runtime dataset-override code paths.
+- **Decoupled trigger/gun spacing (`/detector/scintGapMode`):** Defaults to
+  `fixedRadiatorGap`, keeping trigger paddle and auto-Y source coordinates
+  strictly invariant when sweeping `CouplingZ`, `ReadoutZ`, `TyvekThickness`,
+  or vertical readout planes, while enforcing overlap safety in
+  `ValidateConfiguration()`. Legacy `stackEnvelope`, `fixedCoreGap`, and
+  `autoEnvelope` modes remain selectable via macro.
+- **Optional coupling side-wall reflector (`/detector/wrapCouplingSides`):**
+  Constructs overlap-free Tyvek-surface collars around exposed coupling pad
+  walls (`VolumeID = 8`, `CouplingWrap`) to suppress edge light leaks into
+  `World`, compatible with tiled zero-gap arrays, spaced grids, `Inside` Tyvek,
+  or sheet-free (`tyvekThickness = 0`) setups.
+- **Multithreaded CRY safety & axis control:** Replaced CRY 1.7's non-thread-safe
+  `CRYParticle::PDGid()` lookup with stateless `ResolveCryPdg()`, added null
+  guards on `RNGWrapper`, and exposed `/CRY/axisMode` (`legacySwap` default or
+  proper right-handed `rightHanded`).
+- **Offline build support & additive schema (`general-v1.11`):** `CMakeLists.txt`
+  accepts `-DCRY_LOCAL_ARCHIVE=...` or `-DCRY_SOURCE_DIR=...` (auto-detecting
+  `third_party/cry_v1.7.tar.gz` if present) and appends columns `160..163`
+  to `RunConfig` while keeping columns `0..159` (`general-v1.6`–`v1.10`)
+  backward-compatible.
+
+## Repository Layout
+
+- [cherenkov.cc](cherenkov.cc), [CMakeLists.txt](CMakeLists.txt): application entry point (`FTFP_BERT` + `G4EmStandardPhysics_option4` + `G4OpticalPhysics`) and build configuration.
+- `include/`, `src/`: modular Geant4 detector construction, optical material registry, generators, stepping/tracking/event/run actions, trigger decision, and ROOT ntuple writer.
+- `data/`: versioned optical property tables (RINDEX, ABSLENGTH, RAYLEIGH, Tyvek reflectivity, SiPM PDE) and provenance notes.
+- `macros/`: batch and visualization macros plus the detailed configuration guide in [macros/README.md](macros/README.md).
+- [SCHEMA.md](SCHEMA.md), [README_TREE_INFO.md](README_TREE_INFO.md): complete `general-v1.11` ROOT schema, tree join rules, and column reference.
+- [analysis/analyze_general.C](analysis/analyze_general.C): standalone CERN ROOT C++ quick-look analysis macro.
 
 ## Build
 
-You need a C++17 compiler, CMake 3.22 or newer, GNU Make and Geant4 with its
-physics datasets. Use Geant4 with multithreading for the worker counts in the
-examples. ROOT is used to inspect the output. CMake downloads the CRY 1.7
-source archive and Geant4 writes the ROOT file.
+Requirements: a C++17 compiler, CMake 3.22 or newer, GNU Make, and Geant4
+(multithreaded build recommended for parallel workers; optional visualization
+drivers for interactive sessions). ROOT is recommended to inspect output trees.
 
 From the repository root:
 
@@ -19,63 +59,78 @@ cmake -S . -B build
 cmake --build build -j4
 ```
 
-If CMake cannot find Geant4, provide its config directory with
-`-DGeant4_DIR=/path/to/lib/cmake/Geant4`. For a Geant4 installation without
-visualization drivers, configure with `-DWITH_GEANT4_UIVIS=OFF` and use the
-batch examples. Rerun the configure step after changing Git revisions to
-refresh the Git metadata embedded in the executable.
+Helpful CMake options:
 
-## Run an example
+- `-DGeant4_DIR=/path/to/lib/cmake/Geant4` if Geant4 is not automatically discovered.
+- `-DWITH_GEANT4_UIVIS=OFF` for headless cluster builds without OpenGL/Qt drivers.
+- `-DCRY_LOCAL_ARCHIVE=/path/to/cry_v1.7.tar.gz` or `-DCRY_SOURCE_DIR=/path/to/CRY-1.7` for offline builds without network access to LLNL.
+- Re-run `cmake -S . -B build` after creating a new Git commit so `BuildInfo.hh` updates `RunConfig.GitCommit` and `GitDirty`.
+
+## Run an Example
+
+Run inside a dedicated output directory so ROOT files from different runs do not overwrite one another:
 
 ```bash
-mkdir -p results
-cd results
+mkdir -p results_test
+cd results_test
 ../build/cherenkov ../macros/example_gun_direct_sipm.mac 12345
-../build/cherenkov ../macros/example_direct_sipm.mac 12345
 ```
 
-The first example shoots ten 3 GeV negative muons downward and writes
-`example_gun_direct_sipm_run0.root`. Start here to check your installation.
-The second runs 2,000 CRY events with muons only. It uses 24 SiPMs across six
-faces, with 25 mm spacing between neighboring sensor centers on each face.
-It writes `example_cosmic_24sipm_run0.root`. The last argument sets the random
-seed. Output paths are relative to the directory where you run the executable.
-Use a fresh directory to keep earlier output with the same name.
-
-## Read the ROOT file
-
-From `results/`:
+Or run the cosmic CRY examples:
 
 ```bash
-root -l example_gun_direct_sipm_run0.root
+../build/cherenkov ../macros/example_direct_sipm.mac 12345
+../build/cherenkov ../macros/example_cry_acrylic_5cm_24sipm_triggered.mac 12345
+```
+
+The second command-line argument sets the random seed (if omitted, a seed is
+generated automatically and recorded in `RunConfig.RNGSeed`). Output filenames
+specified by `/output/fileName` are relative to the current working directory;
+make sure any parent directory exists beforehand.
+
+To learn how to customize geometry, materials, readout layouts, trigger windows,
+and generators, see the step-by-step [Macro Configuration Guide](macros/README.md).
+
+## Inspect the ROOT Output
+
+Open the output file with CERN ROOT:
+
+```bash
+root -l results_test/example_gun_direct_sipm_run0.root
 ```
 
 At the ROOT prompt:
 
 ```cpp
+RunConfig->Scan("SchemaVersion:CoreProfile:ScintGapMode:WrapCouplingSides:ChannelCount")
 TriggerEvent->Scan("EventID:TriggerPassed:NOpticalTracks:NIncident:NDetected", "", "", 10)
 Photon->Print()
 SensorIncident->Print()
 DetectedSignal->Print()
 ```
 
+Or generate summary diagnostic plots with the included ROOT macro (run from a
+directory where `../data` resolves to `data/`, or pass `dataDir` explicitly):
+
+```bash
+cd results_test
+root -l -b -q '../analysis/analyze_general.C("example_gun_direct_sipm_run0.root", 13, true, "primaryEmitter", "../data")'
+```
+
 | Tree | What a row means |
 |---|---|
-| `TriggerEvent` | Event-level trigger decision and optical counts. In `thinAll`, use it to see both accepted and rejected events. |
-| `Photon` | A tracked optical photon with birth, path and endpoint information. |
-| `CoreBoundaryCrossing` | Optional first successful exit of each photon from the radiator. Enable it with `/output/coreBoundaryMode firstExit`. |
-| `SensorIncident` | An arrival at a readout entrance before applying the SiPM response. |
-| `DetectedSignal` | A recorded optical detection after applying the configured SiPM PDE in `DirectSiPM` mode. |
+| `RunConfig` | Run configuration, geometry/material/optical provenance, and embedded Git build metadata. |
+| `RunStatistics` | Per-worker generated, triggered, detailed event counts, and CRY simulated time (sum rows for totals). |
+| `TriggerEvent` | Event-level trigger decision, paddle deposits, and optical summary counts (`thinAll` keeps rejected events). |
+| `PrimaryTruth` | Non-optical primary particle kinematics aligned with `TriggerEvent`. |
+| `Track` / `TrackVolume` | Non-optical track ancestry, Core entry/exit points, path lengths, `Edep`, and `DeltaKE`. |
+| `Photon` | One row per optical photon with birth state, transport counters, flags, and terminal `EndReason`. |
+| `CoreBoundaryCrossing` | Optional first optical transmission out of `Core` (`/output/coreBoundaryMode firstExit`). |
+| `SensorIncident` | Optical arrivals at readout entrances before PDE selection (phase space for `ConcentratorInput`). |
+| `DetectedSignal` | Recorded SiPM detections after wavelength-dependent PDE in `DirectSiPM` mode. |
+| `ChannelMap` / `VolumeMap` | Authoritative mapping from `ChannelID` / `VolumeID` to 3D geometry and materials. |
 
-Join photon rows by `(RunID, EventID, PhotonID)`, and use `ChannelMap` to
-interpret the channel ID. The cosmic example uses `thinAll`, which writes
-detailed rows for accepted events. Use `fullAll` if you need detailed rows
-from rejected events too. `RunConfig` records the configuration, dataset
-fingerprint, Git commit, branch and dirty flag as captured at CMake configure
-time. See the [macro guide](macros/README.md), the [schema](SCHEMA.md) and
-the [tree reference](README_TREE_INFO.md).
-
-The sensor model uses an effective wavelength-dependent PDE and the
-trigger uses energy deposits with configurable integration and coincidence
-windows. Comparison with hardware requires measured sensor response,
-reflector and coupling properties, and trigger calibration.
+See [SCHEMA.md](SCHEMA.md) and [README_TREE_INFO.md](README_TREE_INFO.md) for the
+exact column definitions, join keys (`(RunID, EventID, PhotonID)` / `TrackID`),
+and physical caveats (effective flat-efficiency PDE model, absence of electronics
+jitter/dark-count digitization, and empirical PMMA absorption band `300–500 nm`).

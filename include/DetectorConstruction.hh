@@ -1,24 +1,24 @@
 #ifndef DetectorConstruction_h
 #define DetectorConstruction_h 1
 
-#include "G4VUserDetectorConstruction.hh"
-#include "G4ThreeVector.hh"
 #include "G4RotationMatrix.hh"
 #include "G4SystemOfUnits.hh"
+#include "G4ThreeVector.hh"
+#include "G4VUserDetectorConstruction.hh"
+#include "OpticalDataManager.hh"
 #include "globals.hh"
-#include "MaterialProfile.hh"
 
 #include <array>
 #include <cstdint>
-#include <map>
-#include <utility>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
-class G4VPhysicalVolume;
+class DetectorMessenger;
 class G4LogicalVolume;
 class G4Material;
-class DetectorMessenger;
+class G4OpticalSurface;
+class G4VPhysicalVolume;
 
 enum ReadoutFace {
   kPlusX  = 0,
@@ -44,7 +44,6 @@ struct ReadoutPlaneConfig {
   G4double marginV = 0.0;
 };
 
-
 struct VolumeDescriptor {
   G4int volumeID = -1;
   G4String name;
@@ -58,8 +57,8 @@ struct ChannelDescriptor {
   G4int gridV = -1;
   G4double localU = 0.0;
   G4double localV = 0.0;
-  G4ThreeVector center = G4ThreeVector();          // readout-volume center (legacy)
-  G4ThreeVector entranceCenter = G4ThreeVector();  // physical/virtual entrance plane
+  G4ThreeVector center = G4ThreeVector();          // readout-volume center
+  G4ThreeVector entranceCenter = G4ThreeVector();  // inward entrance plane center
   G4ThreeVector normal = G4ThreeVector();
   G4double sizeU = 0.0;
   G4double sizeV = 0.0;
@@ -73,37 +72,35 @@ public:
   G4VPhysicalVolume* Construct() override;
   void ConstructSDandField() override;
 
+  // Optical dataset/profile controls.
   void SetCouplingFile(G4String filepath);
-  // Validation/expert override of Water_Default RAYLEIGH only.  This does
-  // not change the profile identity or production default dataset.
   void SetWaterRayleighFile(G4String filename);
-  // Validation/expert override of PMMA_SNO_A ABSLENGTH only. This leaves the
-  // production profile identity and default dataset unchanged unless invoked.
   void SetPmmaAbsFile(G4String filename);
   void SetCouplingProfile(G4String profileName);
-  void SetTyvekPosition(const G4String& pos) { fTyvekConfig = pos; }
-  void SetCoreSize(const G4ThreeVector& size) { fCoreHalf = size / 2.0; }
   void SetCoreMaterial(G4String name);
   void SetCoreProfile(G4String profileName);
+  void SetOuterShellProfile(G4String profileName);
+
+  // Geometry controls.
+  void SetTyvekPosition(const G4String& pos);
+  void SetCoreSize(const G4ThreeVector& size) { fCoreHalf = size / 2.0; }
   void SetScintSize(const G4ThreeVector& size) { fScintSize = size; }
   void SetReadoutSize(const G4ThreeVector& size) { fReadoutSize = size; }
   void SetSipmSize(const G4ThreeVector& size) { SetReadoutSize(size); }
   void SetTyvekHoleSize(const G4ThreeVector& size) { fTyvekHoleSize = size; }
   void SetCouplingSize(const G4ThreeVector& size) { fCouplingSize = size; }
-  // Generic outer-shell geometry controls.  The geometry role is independent
-  // of the bulk-material profile; R2C routes the current PMMA shell through
-  // the curated MaterialProfile registry.
   void SetOuterShellThickness(G4double value) { fOuterShellThickness = value; }
   void SetUseOuterShell(G4bool value) { fUseOuterShell = value; }
-  void SetOuterShellProfile(G4String profileName);
-
-  // Legacy aliases retained so existing macros remain regression-compatible.
   void SetAcrylicThickness(G4double value) { SetOuterShellThickness(value); }
   void SetUseAcrylicShell(G4bool value) { SetUseOuterShell(value); }
   void SetTyvekThickness(G4double value) { fTyvekThickness = value; }
   void SetScintGap(G4double value) { fScintGap = value; }
+  void SetScintGapMode(G4String mode);
   void SetSourceDistance(G4double value) { fSourceDist = value; }
+  void SetWrapCouplingSides(G4bool value) { fWrapCouplingSides = value; }
+  void SetCouplingWrapThickness(G4double value) { fCouplingWrapThickness = value; }
 
+  // Detector/trigger/output options.
   void SetSensorMode(G4String mode);
   void SetScintThreshold(G4double value) { fScintThreshold = value; }
   void SetCoincidenceWindow(G4double value) { fCoincidenceWindow = value; }
@@ -119,6 +116,7 @@ public:
   void SetOutputFileName(const G4String& value) { fOutputFileName = value; }
   void SetCompressionLevel(G4int value);
 
+  // Readout plane layout.
   void SetUniformGrid(G4int nU, G4int nV, G4double pitchU, G4double pitchV);
   void SetPlaneGrid(G4int face, G4bool enabled, G4int nU, G4int nV,
                     G4double pitchU, G4double pitchV,
@@ -126,13 +124,6 @@ public:
   void SetPlaneAutoFill(G4int face, G4bool enabled,
                         G4double gapU, G4double gapV,
                         G4double marginU, G4double marginV);
-  G4int ParseFace(const G4String& faceName) const;
-  G4String FaceName(G4int face) const;
-  G4int ResolveCoreFace(const G4ThreeVector& boundaryPosition) const;
-  std::pair<G4double,G4double> GetFaceLocalUV(
-      G4int face, const G4ThreeVector& worldPosition) const;
-  G4ThreeVector GetFaceNormal(G4int face) const { return FaceNormal(face); }
-
   void SetSipmPitch(G4double halfSpacing) {
     SetUniformGrid(2, 2, 2.0*halfSpacing, 2.0*halfSpacing);
   }
@@ -140,15 +131,26 @@ public:
     for (auto& p : fPlanes) p.offsetV = offset;
   }
 
+  // Face / coordinate utilities.
+  G4int ParseFace(const G4String& faceName) const;
+  G4String FaceName(G4int face) const;
+  G4int ResolveCoreFace(const G4ThreeVector& boundaryPosition) const;
+  std::pair<G4double, G4double> GetFaceLocalUV(
+      G4int face, const G4ThreeVector& worldPosition) const;
+  G4ThreeVector GetFaceNormal(G4int face) const { return FaceNormal(face); }
+
+  // Runtime/provenance getters.
   G4double GetGunPosY() const;
   G4String GetCoreMaterialName() const { return fCoreMaterialName; }
   G4String GetCoreProfileName() const { return fCoreProfileName; }
   G4String GetMaterialProfileRegistryVersion() const { return "curated-bulk-v2_absMeasuredRange"; }
-  const MaterialProfile* GetMaterialProfile(const G4String& profileName) const;
+  const MaterialProfile* GetMaterialProfile(const G4String& profileName) const {
+    return fOptics.GetProfile(profileName);
+  }
   G4bool GetUseOuterShell() const { return fUseOuterShell; }
   G4String GetOuterShellProfileName() const { return fOuterShellProfileName; }
   G4String GetCouplingProfileName() const { return fCouplingProfileName; }
-  G4bool GetUseAcrylicShell() const { return GetUseOuterShell(); } // legacy alias
+  G4bool GetUseAcrylicShell() const { return GetUseOuterShell(); }
   G4ThreeVector GetCoreFullSize() const { return fCoreHalf * 2.0; }
   G4ThreeVector GetScintSize() const { return fScintSize; }
   G4ThreeVector GetReadoutSize() const { return fReadoutSize; }
@@ -157,10 +159,14 @@ public:
   G4ThreeVector GetTyvekHoleSize() const { return fTyvekHoleSize; }
   G4ThreeVector GetCouplingSize() const { return fCouplingSize; }
   G4double GetOuterShellThickness() const { return fOuterShellThickness; }
-  G4double GetAcrylicThickness() const { return GetOuterShellThickness(); } // legacy alias
+  G4double GetAcrylicThickness() const { return GetOuterShellThickness(); }
   G4double GetTyvekThickness() const { return fTyvekThickness; }
   G4double GetScintGap() const { return fScintGap; }
+  G4String GetScintGapMode() const { return fScintGapMode; }
   G4double GetSourceDistance() const { return fSourceDist; }
+  G4bool GetWrapCouplingSides() const { return fWrapCouplingSides; }
+  G4double GetCouplingWrapThickness() const { return fCouplingWrapThickness; }
+  G4double EffectiveCouplingWrapThickness() const;
   G4String GetTyvekConfig() const { return fTyvekConfig; }
   G4String GetSensorMode() const { return fSensorMode; }
   G4double GetScintThreshold() const { return fScintThreshold; }
@@ -177,7 +183,7 @@ public:
   G4String GetOutputFileName() const { return fOutputFileName; }
   G4int GetCompressionLevel() const { return fCompressionLevel; }
 
-  const std::array<ReadoutPlaneConfig,6>& GetPlaneConfigs() const { return fPlanes; }
+  const std::array<ReadoutPlaneConfig, 6>& GetPlaneConfigs() const { return fPlanes; }
   const std::vector<ChannelDescriptor>& GetChannelMap() const { return fChannels; }
   const std::vector<VolumeDescriptor>& GetVolumeMap() const { return fVolumeDescriptors; }
   G4int GetChannelCount() const { return static_cast<G4int>(fChannels.size()); }
@@ -188,15 +194,16 @@ public:
 
   G4LogicalVolume* GetCoreLV() const { return fLogicCore; }
   G4LogicalVolume* GetOuterShellLV() const { return fLogicOuterShell; }
-  G4LogicalVolume* GetAcrylicLV() const { return GetOuterShellLV(); } // legacy alias
+  G4LogicalVolume* GetAcrylicLV() const { return GetOuterShellLV(); }
   G4LogicalVolume* GetScintTopLV() const { return fLogicScintTop; }
   G4LogicalVolume* GetScintBottomLV() const { return fLogicScintBottom; }
   G4LogicalVolume* GetTyvekLV() const { return fLogicTyvek; }
   G4LogicalVolume* GetCouplingLV() const { return fLogicCoupling; }
+  G4LogicalVolume* GetCouplingWrapLV() const { return fLogicCouplingWrap; }
   G4LogicalVolume* GetSensorLV() const { return fLogicSensor; }
   G4LogicalVolume* GetWorldLV() const { return fLogicWorld; }
 
-  G4String GetAirRindexDataset() const { return fAirRindexDataset; }
+  G4String GetAirRindexDataset() const { return fOptics.AirRindexDataset(); }
   G4String GetWaterRindexDataset() const;
   G4String GetWaterAbsDataset() const;
   G4String GetWaterRayleighDataset() const;
@@ -204,51 +211,44 @@ public:
   G4String GetAcrylicAbsDataset() const;
   G4String GetCouplingRindexDataset() const;
   G4String GetCouplingAbsDataset() const;
-  G4String GetSensorPdeDataset() const { return fSensorPdeDataset; }
-  G4String GetTyvekDataset() const { return fTyvekDataset; }
-  std::pair<G4double,G4double> GetDatasetWavelengthRange(const G4String& dataset) const;
-  G4String GetOpticalDataFingerprint() const;
+  G4String GetSensorPdeDataset() const { return fOptics.SensorPdeDataset(); }
+  G4String GetTyvekDataset() const { return fOptics.TyvekDataset(); }
+  std::pair<G4double, G4double> GetDatasetWavelengthRange(const G4String& dataset) const {
+    return fOptics.GetDatasetWavelengthRange(dataset);
+  }
+  G4String GetOpticalDataFingerprint() const {
+    return fOptics.ComputeFingerprint(fCouplingProfileName, fTyvekThickness > 0.0 || fWrapCouplingSides);
+  }
 
 private:
-  void DefineMaterials();
-  void RegisterMaterialProfile(const MaterialProfile& profile);
-  MaterialProfile* FindMaterialProfile(const G4String& profileName);
-  void ApplyMaterialProfileOptics(MaterialProfile& profile);
-  struct LoadedOpticalData {
-    std::string bytes;
-    std::pair<G4double, G4double> wavelengthRange;
+  struct FaceExtents {
+    G4double halfU = 0.0;
+    G4double halfV = 0.0;
+    G4double halfNormal = 0.0;
   };
-  std::map<G4String, LoadedOpticalData> fLoadedOpticalData;
 
-  void ReadOpticalData(const G4String& filename,
-                       std::vector<G4double>& x,
-                       std::vector<G4double>& y,
-                       G4bool unitInterval = false);
+  FaceExtents GetFaceExtents(G4int face) const;
+  G4double ComputeVerticalEnvelopeY() const;
   G4double ComputeScintTopY() const;
-  G4String DataPath(const G4String& fileName) const;
-  std::vector<std::pair<G4double,G4double>> BuildPlaneCoordinates(
-      G4int face, G4double hx, G4double hy, G4double hz) const;
+  std::vector<std::pair<G4double, G4double>> BuildPlaneCoordinates(G4int face) const;
   G4RotationMatrix* BuildFaceRotation(G4int face);
   G4ThreeVector FaceNormal(G4int face) const;
   void RegisterVolume(G4LogicalVolume* lv, G4int id, const G4String& name);
   void ValidateConfiguration() const;
 
+  G4OpticalSurface* BuildTyvekSurface();
+  G4OpticalSurface* BuildSensorSurface();
+  G4OpticalSurface* BuildCouplingWrapIfEnabled(
+      const std::array<std::vector<std::pair<G4double, G4double>>, 6>& faceCoords,
+      G4OpticalSurface* tyvekSurface);
+
+  OpticalDataManager fOptics;
   DetectorMessenger* fMessenger = nullptr;
   G4bool fCheckOverlaps = true;
 
   G4Material* fCoreMat = nullptr;
-  G4Material* fWater = nullptr;
-  G4Material* fAcrylic = nullptr;
-  G4Material* fOuterShellMat = nullptr;  // resolved from fOuterShellProfileName
-  G4Material* fAir = nullptr;
+  G4Material* fOuterShellMat = nullptr;
   G4Material* fCouplingMat = nullptr;
-  G4Material* fSensorMat = nullptr;
-  G4Material* fScintMat = nullptr;
-  G4Material* fDummyTyvekMat = nullptr;
-
-  // Curated bulk-material registry. Core, OuterShell and Coupling resolve
-  // through profiles; role-specific geometry remains separate from material data.
-  std::map<G4String,MaterialProfile> fMaterialProfiles;
 
   G4LogicalVolume* fLogicWorld = nullptr;
   G4LogicalVolume* fLogicCore = nullptr;
@@ -257,18 +257,19 @@ private:
   G4LogicalVolume* fLogicScintBottom = nullptr;
   G4LogicalVolume* fLogicTyvek = nullptr;
   G4LogicalVolume* fLogicCoupling = nullptr;
+  G4LogicalVolume* fLogicCouplingWrap = nullptr;
   G4LogicalVolume* fLogicSensor = nullptr;
 
   std::vector<G4RotationMatrix*> fRotations;
   std::vector<ChannelDescriptor> fChannels;
-  std::unordered_map<const G4LogicalVolume*,G4int> fVolumeIds;
+  std::unordered_map<const G4LogicalVolume*, G4int> fVolumeIds;
   std::vector<VolumeDescriptor> fVolumeDescriptors;
-  std::array<ReadoutPlaneConfig,6> fPlanes;
+  std::array<ReadoutPlaneConfig, 6> fPlanes;
   std::uint64_t fGeometryVersion = 0;
 
   G4String fTyvekConfig = "Inside";
-  G4String fCoreMaterialName = "Water";          // legacy human-readable label
-  G4String fCoreProfileName = "Water_Default";  // canonical material profile
+  G4String fCoreMaterialName = "Water";
+  G4String fCoreProfileName = "Water_Default";
   G4String fOuterShellProfileName = "PMMA_SNO_A";
   G4String fCouplingProfileName = "PDMS_Generic";
   G4ThreeVector fCoreHalf;
@@ -280,7 +281,10 @@ private:
   G4bool fUseOuterShell = true;
   G4double fTyvekThickness = 0.1*mm;
   G4double fScintGap = 15.0*mm;
+  G4String fScintGapMode = "fixedRadiatorGap";
   G4double fSourceDist = 20.0*mm;
+  G4bool fWrapCouplingSides = false;
+  G4double fCouplingWrapThickness = 0.0;
 
   G4String fSensorMode = "DirectSiPM";
   G4double fScintThreshold = 0.0*MeV;
@@ -296,10 +300,6 @@ private:
   G4int fMaxOpticalBounces = 0;
   G4String fOutputFileName = "output_cerenkov";
   G4int fCompressionLevel = 6;
-
-  G4String fAirRindexDataset = "Air_RINDEX.txt";
-  G4String fSensorPdeDataset = "SiPM_PDE.txt";
-  G4String fTyvekDataset = "Tyvek_REF.txt";
 };
 
 #endif

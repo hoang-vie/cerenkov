@@ -2,34 +2,36 @@
 /run/verbose 1
 /run/numberOfThreads 2
 
-# Geometry example matching the current small acrylic-core study.
-/detector/tyvekPosition Inside
-/detector/coreMaterial Acrylic
-/detector/coreSize 5 5 5 cm
+# Match example_cry_acrylic_5cm_24sipm_triggered.mac in geometry.
+/detector/coreProfile PMMA_SNO_A
+/detector/coreSize 50 50 50 mm
+/detector/useOuterShell false
+/detector/outerShellThickness 0 mm
+/detector/tyvekPosition Outside
+/detector/setTyvekThickness 0.2 mm
+
+# Four 25 mm channels tile each face. Tyvek remains at the edges and corners.
+/detector/sensorMode DirectSiPM
+/detector/readoutSize 25 25 0.5 mm
+/detector/couplingProfile PDMS_Generic
+/detector/couplingSize 25 25 1 mm
+/detector/tyvekHoleSize 25 25 0.2 mm
+/readout/uniformGrid 2 2 25 25
+
 /detector/scintSize 50 10 50 mm
-/detector/sipmSize 10 10 1 mm
-/detector/tyvekHoleSize 10 10 1 mm
-/detector/couplingSize 10 10 1 mm
-/detector/setAcrylicThickness 3 mm
-/detector/useAcrylicShell false
-/detector/setTyvekThickness 0 mm
-/detector/scintGap 5 mm
-/detector/sourceDistance 5 mm
-
-# Flexible readout: 2 x 2 per enabled face, centres at +/-5 mm.
-/readout/uniformGrid 2 2 10 10
-/detector/sensorMode ConcentratorInput
-
-# Trigger defaults shown explicitly; replace with measured/validated values.
-/trigger/scintThreshold 0 MeV
+/detector/scintGap 15 mm
+/detector/sourceDistance 20 mm
+/trigger/scintThreshold 0.1 MeV
 /trigger/integrationWindow 100 ns
 /trigger/coincidenceWindow 100 ns
 
-# Size-optimized production output.
-/output/fileName visual_data
-/output/eventMode thinAll
-/output/incidentDetail auto
+# Keep hits from short interactive runs even if the trigger fails.
+/output/fileName visual_acrylic_5cm_24sipm
+/output/eventMode fullAll
+/output/incidentDetail minimal
 /output/photonBirthDetail basic
+/output/coreBoundaryMode firstExit
+/output/coreBoundaryDetail basic
 /output/boundaryDebug false
 /output/maxOpticalBounces 0
 /output/compressionLevel 6

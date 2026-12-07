@@ -3,7 +3,7 @@
 
 /control/verbose 1
 /run/verbose 1
-/run/numberOfThreads 2
+/run/numberOfThreads 8
 
 # Detector/material configuration.
 /detector/coreProfile Water_Default
@@ -47,4 +47,4 @@
 /generator/time 0 ns
 /generator/useAutoY true
 
-/run/beamOn 10
+/run/beamOn 1000

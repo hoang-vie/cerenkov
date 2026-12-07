@@ -2,12 +2,12 @@
 
 #include "DetectorConstruction.hh"
 #include "EventAction.hh"
+#include "OpticalUnits.hh"
 
 #include "G4AffineTransform.hh"
 #include "G4OpBoundaryProcess.hh"
 #include "G4OpticalPhoton.hh"
 #include "G4ParticleDefinition.hh"
-#include "G4PhysicalConstants.hh"
 #include "G4ProcessManager.hh"
 #include "G4ProcessVector.hh"
 #include "G4RunManager.hh"
@@ -39,9 +39,6 @@ bool IsReflectionStatus(G4OpBoundaryProcessStatus s) {
 }
 
 bool IsTransmissionStatus(G4OpBoundaryProcessStatus s) {
-  // Only statuses that actually represent passage through the boundary count as
-  // optical extraction.  In particular, diagnostic/error statuses such as
-  // Undefined, NoRINDEX or StepTooSmall must never be promoted to "extracted".
   return s == FresnelRefraction || s == Transmission;
 }
 
@@ -62,15 +59,62 @@ const char* BoundaryStatusName(G4OpBoundaryProcessStatus s) {
   }
 }
 
-G4double WavelengthNm(const G4StepPoint* point) {
-  if (!point || point->GetTotalEnergy() <= 0.) {
-    return std::numeric_limits<G4double>::quiet_NaN();
-  }
-  const G4double hc = h_Planck * c_light;
-  return (hc / point->GetTotalEnergy()) / nm;
+void RecordBoundaryDebugRow(EventAction* eventAction,
+                            const G4Track* track,
+                            const G4StepPoint* pre,
+                            const G4StepPoint* post,
+                            G4int preVolumeID,
+                            G4int postVolumeID,
+                            G4int statusCode,
+                            const G4String& statusName) {
+  BoundaryDebugRecord debug;
+  debug.photonID = track->GetTrackID();
+  debug.stepNumber = track->GetCurrentStepNumber();
+  debug.preVolumeID = preVolumeID;
+  debug.postVolumeID = postVolumeID;
+  debug.boundaryStatus = statusCode;
+  debug.boundaryStatusName = statusName;
+  debug.time_ns = static_cast<G4float>(eventAction->EventTimeNs(post->GetGlobalTime()));
+  debug.x_mm = static_cast<G4float>(post->GetPosition().x()/mm);
+  debug.y_mm = static_cast<G4float>(post->GetPosition().y()/mm);
+  debug.z_mm = static_cast<G4float>(post->GetPosition().z()/mm);
+  const auto preDir = pre->GetMomentumDirection();
+  const auto postDir = post->GetMomentumDirection();
+  const auto prePol = pre->GetPolarization();
+  const auto postPol = post->GetPolarization();
+  debug.preDirX = static_cast<G4float>(preDir.x());
+  debug.preDirY = static_cast<G4float>(preDir.y());
+  debug.preDirZ = static_cast<G4float>(preDir.z());
+  debug.postDirX = static_cast<G4float>(postDir.x());
+  debug.postDirY = static_cast<G4float>(postDir.y());
+  debug.postDirZ = static_cast<G4float>(postDir.z());
+  debug.prePolX = static_cast<G4float>(prePol.x());
+  debug.prePolY = static_cast<G4float>(prePol.y());
+  debug.prePolZ = static_cast<G4float>(prePol.z());
+  debug.postPolX = static_cast<G4float>(postPol.x());
+  debug.postPolY = static_cast<G4float>(postPol.y());
+  debug.postPolZ = static_cast<G4float>(postPol.z());
+  eventAction->AddBoundaryDebug(debug);
 }
 
-} // namespace
+void ResolveEmpiricalAbsBounds(const MaterialProfile* profile,
+                               G4bool& enabled,
+                               G4double& minNm,
+                               G4double& maxNm) {
+  if (profile &&
+      profile->absMeasuredMinNm > 0.0 &&
+      profile->absMeasuredMaxNm > profile->absMeasuredMinNm) {
+    enabled = true;
+    minNm = profile->absMeasuredMinNm;
+    maxNm = profile->absMeasuredMaxNm;
+  } else {
+    enabled = false;
+    minNm = 0.0;
+    maxNm = 0.0;
+  }
+}
+
+}  // namespace
 
 SteppingAction::SteppingAction(EventAction* eventAction)
   : fEventAction(eventAction) {
@@ -94,24 +138,16 @@ void SteppingAction::RefreshGeometryHandles() {
   fScintBLV = fDetector->GetScintBottomLV();
   fTyvekLV = fDetector->GetTyvekLV();
   fCouplingLV = fDetector->GetCouplingLV();
+  fCouplingWrapLV = fDetector->GetCouplingWrapLV();
   fSensorLV = fDetector->GetSensorLV();
-  const auto acrylicAbsSupportRange =
-      fDetector->GetDatasetWavelengthRange(fDetector->GetAcrylicAbsDataset());
 
-  // AcrylicAbsOutOfRange means outside the empirical/measured PMMA ABS
-  // validity domain, not outside the numerical transport-table support.
-  const auto* pmmaProfile = fDetector->GetMaterialProfile("PMMA_SNO_A");
+  ResolveEmpiricalAbsBounds(
+      fDetector->GetMaterialProfile(fDetector->GetCoreProfileName()),
+      fCoreHasEmpiricalAbsRange, fCoreAbsMinNm, fCoreAbsMaxNm);
+  ResolveEmpiricalAbsBounds(
+      fDetector->GetMaterialProfile(fDetector->GetOuterShellProfileName()),
+      fShellHasEmpiricalAbsRange, fShellAbsMinNm, fShellAbsMaxNm);
 
-  if (pmmaProfile &&
-      pmmaProfile->absMeasuredMinNm > 0.0 &&
-      pmmaProfile->absMeasuredMaxNm > pmmaProfile->absMeasuredMinNm) {
-    fAcrylicAbsMinNm = pmmaProfile->absMeasuredMinNm;
-    fAcrylicAbsMaxNm = pmmaProfile->absMeasuredMaxNm;
-  } else {
-    // Backward-compatible fallback.
-    fAcrylicAbsMinNm = acrylicAbsSupportRange.first;
-    fAcrylicAbsMaxNm = acrylicAbsSupportRange.second;
-  }
   fGeometryVersion = version;
 }
 
@@ -151,8 +187,6 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
       track->GetDefinition() == G4OpticalPhoton::OpticalPhotonDefinition();
 
   if (!isOptical) {
-    // Non-optical truth is registered in TrackingAction::PreUserTrackingAction(),
-    // including tracks that never take a step.  Do not duplicate registration here.
     const G4double deltaKE = pre->GetKineticEnergy() - post->GetKineticEnergy();
     fEventAction->AddTrackVolume(track->GetTrackID(), preVolumeID,
                                  step->GetTotalEnergyDeposit(),
@@ -196,10 +230,6 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
         if (creator && creator->GetProcessName() == "Cerenkov") {
           info->emissionAngleDeg =
               secondary->GetMomentumDirection().angle(referenceDir)/deg;
-          // G4Cerenkov::PostStepDoIt uses beta=(beta_pre+beta_post)/2 when
-          // sampling cos(theta)=1/(beta*n(E)). Store that same step-level beta
-          // so the recorded angle can be validated photon-by-photon without
-          // reconstructing beta approximately from the track vertex.
           info->emitterBeta = 0.5*(pre->GetBeta() + post->GetBeta());
         }
       }
@@ -218,12 +248,8 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
     track->SetUserInformation(info);
   }
 
-  const G4double wavelengthNm = WavelengthNm(pre);
+  const G4double wavelengthNm = CherenkovOptics::WavelengthNmFromEnergy(pre->GetTotalEnergy());
   if (track->GetCurrentStepNumber() == 1) {
-    // PRE point of optical step #1 is the exact photon creation state.
-    // Do not use the G4Track state inside RegisterPhoton: UserSteppingAction is
-    // invoked after the step has been transported, so the track state is already
-    // at the first-step endpoint.
     fEventAction->RegisterPhoton(track, preVolumeID, wavelengthNm,
                                  info->emissionAngleDeg, info->emitterBeta,
                                  pre->GetGlobalTime(),
@@ -233,20 +259,17 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
   auto* photon = fEventAction->GetPhoton(track->GetTrackID());
   if (!photon) return;
 
-  // The step length belongs to the pre-step material. At a boundary,
-  // the post-step volume can be a candidate that the photon never enters.
-  const bool traversedPmma = step->GetStepLength() > 0.0 && preLV &&
-      (preLV == fAcrylicLV ||
-       (preLV == fCoreLV && fDetector->GetCoreMaterialName() == "Acrylic"));
-
-  // Numerical-only tolerance for wavelength reconstructed from photon energy.
-  // Does not extend the measured optical-data validity range.
   constexpr G4double kOpticalRangeNumericalTolNm = 1e-6;
-
-  if (traversedPmma && std::isfinite(wavelengthNm) &&
-      (wavelengthNm < fAcrylicAbsMinNm - kOpticalRangeNumericalTolNm ||
-      wavelengthNm > fAcrylicAbsMaxNm + kOpticalRangeNumericalTolNm)) {
-    photon->acrylicAbsOutOfRange = 1;
+  if (step->GetStepLength() > 0.0 && preLV && std::isfinite(wavelengthNm)) {
+    if (preLV == fAcrylicLV && fShellHasEmpiricalAbsRange &&
+        (wavelengthNm < fShellAbsMinNm - kOpticalRangeNumericalTolNm ||
+         wavelengthNm > fShellAbsMaxNm + kOpticalRangeNumericalTolNm)) {
+      photon->acrylicAbsOutOfRange = 1;
+    } else if (preLV == fCoreLV && fCoreHasEmpiricalAbsRange &&
+               (wavelengthNm < fCoreAbsMinNm - kOpticalRangeNumericalTolNm ||
+                wavelengthNm > fCoreAbsMaxNm + kOpticalRangeNumericalTolNm)) {
+      photon->acrylicAbsOutOfRange = 1;
+    }
   }
 
   const auto* stepProcess = post->GetProcessDefinedStep();
@@ -254,41 +277,9 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
     if (photon->nRayleigh == 0) {
       photon->firstRayleighTrackLength_mm =
           static_cast<G4float>(track->GetTrackLength()/mm);
-
-      // Stage 3D validation instrumentation: reuse the existing debug-only
-      // BoundaryDebug row shape to capture the PRE/POST direction and
-      // polarization of the FIRST Rayleigh scatter.  The sentinel status/name
-      // keeps these rows unambiguous and the production schema unchanged.
-      // No RNG calls are added here.
       if (fDetector->GetBoundaryDebug()) {
-        BoundaryDebugRecord debug;
-        debug.photonID = track->GetTrackID();
-        debug.stepNumber = track->GetCurrentStepNumber();
-        debug.preVolumeID = preVolumeID;
-        debug.postVolumeID = postVolumeID;
-        debug.boundaryStatus = -1001;
-        debug.boundaryStatusName = "FirstRayleighScatter";
-        debug.time_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
-        debug.x_mm = static_cast<G4float>(post->GetPosition().x()/mm);
-        debug.y_mm = static_cast<G4float>(post->GetPosition().y()/mm);
-        debug.z_mm = static_cast<G4float>(post->GetPosition().z()/mm);
-        const auto preDir = pre->GetMomentumDirection();
-        const auto postDir = post->GetMomentumDirection();
-        const auto prePol = pre->GetPolarization();
-        const auto postPol = post->GetPolarization();
-        debug.preDirX = static_cast<G4float>(preDir.x());
-        debug.preDirY = static_cast<G4float>(preDir.y());
-        debug.preDirZ = static_cast<G4float>(preDir.z());
-        debug.postDirX = static_cast<G4float>(postDir.x());
-        debug.postDirY = static_cast<G4float>(postDir.y());
-        debug.postDirZ = static_cast<G4float>(postDir.z());
-        debug.prePolX = static_cast<G4float>(prePol.x());
-        debug.prePolY = static_cast<G4float>(prePol.y());
-        debug.prePolZ = static_cast<G4float>(prePol.z());
-        debug.postPolX = static_cast<G4float>(postPol.x());
-        debug.postPolY = static_cast<G4float>(postPol.y());
-        debug.postPolZ = static_cast<G4float>(postPol.z());
-        fEventAction->AddBoundaryDebug(debug);
+        RecordBoundaryDebugRow(fEventAction, track, pre, post, preVolumeID, postVolumeID,
+                               -1001, "FirstRayleighScatter");
       }
     }
     photon->nRayleigh += 1;
@@ -301,40 +292,16 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
     if (boundary) boundaryStatus = boundary->GetStatus();
 
     if (fDetector->GetBoundaryDebug()) {
-      BoundaryDebugRecord debug;
-      debug.photonID = track->GetTrackID();
-      debug.stepNumber = track->GetCurrentStepNumber();
-      debug.preVolumeID = preVolumeID;
-      debug.postVolumeID = postVolumeID;
-      debug.boundaryStatus = static_cast<G4int>(boundaryStatus);
-      debug.boundaryStatusName = BoundaryStatusName(boundaryStatus);
-      debug.time_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
-      debug.x_mm = static_cast<G4float>(post->GetPosition().x()/mm);
-      debug.y_mm = static_cast<G4float>(post->GetPosition().y()/mm);
-      debug.z_mm = static_cast<G4float>(post->GetPosition().z()/mm);
-      const auto preDir = pre->GetMomentumDirection();
-      const auto postDir = post->GetMomentumDirection();
-      const auto prePol = pre->GetPolarization();
-      const auto postPol = post->GetPolarization();
-      debug.preDirX = static_cast<G4float>(preDir.x());
-      debug.preDirY = static_cast<G4float>(preDir.y());
-      debug.preDirZ = static_cast<G4float>(preDir.z());
-      debug.postDirX = static_cast<G4float>(postDir.x());
-      debug.postDirY = static_cast<G4float>(postDir.y());
-      debug.postDirZ = static_cast<G4float>(postDir.z());
-      debug.prePolX = static_cast<G4float>(prePol.x());
-      debug.prePolY = static_cast<G4float>(prePol.y());
-      debug.prePolZ = static_cast<G4float>(prePol.z());
-      debug.postPolX = static_cast<G4float>(postPol.x());
-      debug.postPolY = static_cast<G4float>(postPol.y());
-      debug.postPolZ = static_cast<G4float>(postPol.z());
-      fEventAction->AddBoundaryDebug(debug);
+      RecordBoundaryDebugRow(fEventAction, track, pre, post, preVolumeID, postVolumeID,
+                             static_cast<G4int>(boundaryStatus),
+                             BoundaryStatusName(boundaryStatus));
     }
 
     if (IsReflectionStatus(boundaryStatus)) {
       photon->nBoundaryReflections += 1;
       if (boundaryStatus == TotalInternalReflection) photon->nTIR += 1;
-      if (preLV == fTyvekLV || postLV == fTyvekLV) {
+      if (preLV == fTyvekLV || postLV == fTyvekLV ||
+          (fCouplingWrapLV && (preLV == fCouplingWrapLV || postLV == fCouplingWrapLV))) {
         photon->nTyvekReflections += 1;
       }
     }
@@ -347,10 +314,6 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
       photon->firstWallZ_mm = static_cast<G4float>(post->GetPosition().z()/mm);
     }
 
-    // CoreBoundaryCrossing is intentionally stricter than Photon.FirstWall*:
-    // it records only the first successful optical transmission from Core to
-    // a non-Core volume. Reflections/TIR can set ReachedCoreWall but must not
-    // create a CoreBoundaryCrossing row.
     if (fDetector->GetCoreBoundaryMode() == "firstExit" &&
         preLV == fCoreLV && postLV != fCoreLV &&
         IsTransmissionStatus(boundaryStatus)) {
@@ -377,7 +340,8 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
       crossing.dirZ = static_cast<G4float>(postDir.z());
       crossing.cosThetaNormal = static_cast<G4float>(std::clamp(
           postDir.dot(fDetector->GetFaceNormal(crossing.faceID)), -1.0, 1.0));
-      crossing.wavelength_nm = static_cast<G4float>(WavelengthNm(post));
+      crossing.wavelength_nm = static_cast<G4float>(
+          CherenkovOptics::WavelengthNmFromEnergy(post->GetTotalEnergy()));
       crossing.time_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
 
       if (fDetector->GetCoreBoundaryDetail() == "phaseSpace") {
@@ -399,8 +363,6 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
       photon->extractionTime_ns = static_cast<G4float>(fEventAction->EventTimeNs(post->GetGlobalTime()));
     }
 
-    // Geant4 returns before processing an optical interaction on these
-    // tolerance steps. A candidate sensor in the post volume is not an arrival.
     if (boundaryStatus != StepTooSmall &&
         preLV == fCouplingLV && postLV == fSensorLV && postPV) {
       SensorIncidentRecord incident;
@@ -423,8 +385,6 @@ void SteppingAction::UserSteppingAction(const G4Step* step) {
         incident.entranceY_mm = incident.localY_mm;
         incident.entranceZ_mm = static_cast<G4float>(
             (localPos.z() + 0.5*fDetector->GetReadoutSize().z())/mm);
-        // Local +z points outwards on all six readout faces.  Do not take
-        // abs(localDir.z()): a wrong face transform must remain visible.
         const G4double signedCosTheta = std::clamp(localDir.z(), -1.0, 1.0);
         incident.forward = signedCosTheta > 0.0 ? 1 : 0;
         incident.incidentAngle_deg =

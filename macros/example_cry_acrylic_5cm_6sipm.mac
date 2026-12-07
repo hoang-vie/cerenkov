@@ -1,0 +1,54 @@
+# Cosmic muons on a 50 mm PMMA cube wrapped in exterior Tyvek.
+/control/verbose 1
+/run/verbose 1
+/run/numberOfThreads 4
+
+/detector/coreProfile PMMA_SNO_A
+/detector/coreSize 50 50 50 mm
+/detector/useOuterShell false
+/detector/outerShellThickness 0 mm
+/detector/tyvekPosition Outside
+/detector/setTyvekThickness 0.1 mm
+
+# One centered SiPM per face, with matching PDMS and Tyvek opening footprints.
+/detector/sensorMode DirectSiPM
+/detector/readoutSize 25 25 0.5 mm
+/detector/couplingProfile PDMS_Generic
+/detector/couplingSize 25 25 1 mm
+/detector/tyvekHoleSize 25 25 0.1 mm
+/readout/uniformGrid 1 1 25 25
+
+# Top and bottom scintillators define the coincidence acceptance.
+/detector/scintSize 50 10 50 mm
+/detector/scintGap 15 mm
+/detector/sourceDistance 20 mm
+/trigger/scintThreshold 0.1 MeV
+/trigger/integrationWindow 100 ns
+/trigger/coincidenceWindow 100 ns
+
+/output/fileName example_cry_acrylic_5cm_6sipm
+/output/eventMode thinAll
+/output/incidentDetail auto
+/output/coreBoundaryMode firstExit
+/output/coreBoundaryDetail basic
+
+/run/initialize
+
+# Use the sampled directions, positions and energies from CRY for muons.
+# Date, latitude and altitude match the framework's cosmic reference example.
+/generator/mode CRY
+/CRY/timeMode relative
+/CRY/input returnGammas 0
+/CRY/input returnElectrons 0
+/CRY/input returnNeutrons 0
+/CRY/input returnProtons 0
+/CRY/input returnPions 0
+/CRY/input returnMuons 1
+/CRY/input date 6-18-2026
+/CRY/input latitude 4.63
+/CRY/input altitude 0
+/CRY/input subboxLength 0.15
+/CRY/update
+
+/run/printProgress 100
+/run/beamOn 2000

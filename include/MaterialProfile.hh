@@ -6,13 +6,16 @@
 class G4Material;
 
 // Curated bulk-material definition used by detector geometry roles.
-// This is intentionally a data/provenance container rather than an arbitrary
-// runtime material loader: every profile must be registered in code with
-// explicit optical datasets and unit conventions.
+// Profiles bind an authoritative G4Material to versioned optical tables,
+// empirical validity metadata, and role eligibility flags.
 struct MaterialProfile {
   G4String profileName;        // stable framework profile ID
   G4String materialLabel;      // human-readable physical material label
   G4Material* material = nullptr;
+
+  bool allowAsCore = false;
+  bool allowAsOuterShell = false;
+  bool allowAsCoupling = false;
 
   G4String rindexDataset;
   G4String absDataset;
@@ -24,8 +27,8 @@ struct MaterialProfile {
   G4double rayleighLengthUnit = 1.0;
 
   // Empirical/measured validity of the absorption model.
-  // These are intentionally distinct from the numerical wavelength support
-  // of absDataset.  Negative values mean "fall back to dataset support".
+  // These are distinct from the numerical wavelength support of absDataset.
+  // Negative values mean "no narrower empirical domain declared".
   G4double absMeasuredMinNm = -1.0;
   G4double absMeasuredMaxNm = -1.0;
 

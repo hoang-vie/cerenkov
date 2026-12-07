@@ -125,7 +125,8 @@ TString SourceLabel(const TString& particle, const std::string& mode) {
 void analyze_general(const char* inputName,
                      int selectedPDG = 13,
                      bool combineCharge = true,
-                     const char* sourceModeC = "primaryEmitter") {
+                     const char* sourceModeC = "primaryEmitter",
+                     const char* dataDirC = "../data") {
   const std::string sourceMode(sourceModeC ? sourceModeC : "primaryEmitter");
   if (sourceMode != "primaryEmitter" && sourceMode != "emitter" && sourceMode != "ancestor") {
     std::cerr << "sourceMode must be primaryEmitter, emitter, or ancestor\n";
@@ -156,19 +157,23 @@ void analyze_general(const char* inputName,
   base.ReplaceAll(".root", "");
   TString pdf = Form("report_%s_PDG%d_%s.pdf", base.Data(), selectedPDG, sourceMode.c_str());
 
+  const std::string dataDir = (dataDirC && *dataDirC) ? dataDirC : "../data";
   std::string coreMaterial;
   std::string coreRindexPath;
   if (tCfg && tCfg->GetEntries()>0) {
     char coreMat[128] = {};
+    char coreProfRi[256] = {};
     char waterRi[256] = {};
     char acrylicRi[256] = {};
     if (tCfg->GetBranch("CoreMaterial")) tCfg->SetBranchAddress("CoreMaterial",coreMat);
+    if (tCfg->GetBranch("CoreProfileRindexDataset")) tCfg->SetBranchAddress("CoreProfileRindexDataset",coreProfRi);
     if (tCfg->GetBranch("WaterRindexDataset")) tCfg->SetBranchAddress("WaterRindexDataset",waterRi);
     if (tCfg->GetBranch("AcrylicRindexDataset")) tCfg->SetBranchAddress("AcrylicRindexDataset",acrylicRi);
     tCfg->GetEntry(0);
     coreMaterial = coreMat;
-    if (coreMaterial=="Water" && waterRi[0]) coreRindexPath = std::string("../data/")+waterRi;
-    else if (coreMaterial=="Acrylic" && acrylicRi[0]) coreRindexPath = std::string("../data/")+acrylicRi;
+    if (coreProfRi[0]) coreRindexPath = dataDir + "/" + coreProfRi;
+    else if (coreMaterial=="Water" && waterRi[0]) coreRindexPath = dataDir + "/" + waterRi;
+    else if (coreMaterial=="Acrylic" && acrylicRi[0]) coreRindexPath = dataDir + "/" + acrylicRi;
   }
   const auto coreRindex = coreRindexPath.empty() ? std::vector<std::pair<double,double>>{} : LoadRindexTable(coreRindexPath);
 
@@ -323,8 +328,8 @@ void analyze_general(const char* inputName,
   tInc->SetBranchAddress("LocalX_mm",&ix); tInc->SetBranchAddress("LocalY_mm",&iy); tInc->SetBranchAddress("IncidentAngle_deg",&ia);
   TH1D* hIncWl = new TH1D("hIncWl","Readout incident-attempt spectrum;Wavelength (nm);Incident attempts",120,200,900);
   TH1D* hIncUniqueWl = new TH1D("hIncUniqueWl","Photons reaching readout at least once;Wavelength (nm);Unique photons",120,200,900);
-  TH1D* hIncAngle = new TH1D("hIncAngle","Readout incident angle;Incident angle (deg);Photons",100,0,90);
-  TH2D* hIncWlAngle = new TH2D("hIncWlAngle","Wavelength vs readout incident angle;Incident angle (deg);Wavelength (nm)",100,0,90,120,200,900);
+  TH1D* hIncAngle = new TH1D("hIncAngle","Readout incident angle;Incident angle (deg);Photons",90,0,180);
+  TH2D* hIncWlAngle = new TH2D("hIncWlAngle","Wavelength vs readout incident angle;Incident angle (deg);Wavelength (nm)",90,0,180,120,200,900);
   TH2D* hApertureXY = new TH2D("hApertureXY","Readout entrance local phase space position;Local X (mm);Local Y (mm)",120,-30,30,120,-30,30);
   std::unordered_set<uint64_t> incidentPhotons;
   std::unordered_set<uint64_t> coreIncidentPhotons;
