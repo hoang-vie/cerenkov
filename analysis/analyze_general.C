@@ -3,6 +3,7 @@
 #include <TH1D.h>
 #include <TH2D.h>
 #include <TLegend.h>
+#include <TLeafC.h>
 #include <TProfile.h>
 #include <TString.h>
 #include <TTree.h>
@@ -11,6 +12,7 @@
 #include <TLine.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -18,11 +20,45 @@
 #include <sstream>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 namespace {
+
+std::string ConfigString(TTree* config, const char* name) {
+  auto* leaf = dynamic_cast<TLeafC*>(config->GetLeaf(name));
+  return leaf && leaf->GetValueString() ? leaf->GetValueString() : "";
+}
+
+bool VerifyOpticalBundle(TTree* config, const std::string& directory) {
+  const auto recorded = ConfigString(config, "OpticalDataFingerprint_FNV1a64");
+  if (recorded.empty()) return false;
+  const auto* thickness = config->GetLeaf("TyvekThickness_mm");
+  const auto* wrapped = config->GetLeaf("WrapCouplingSides");
+  const bool includeTyvek = (thickness && thickness->GetValue() > 0.0) ||
+                            (wrapped && wrapped->GetValue() != 0.0);
+  const std::array fields = {"AirRindexDataset", "WaterRindexDataset", "WaterAbsDataset",
+                            "WaterRayleighDataset", "AcrylicRindexDataset", "AcrylicAbsDataset",
+                            "CouplingRindexDataset", "CouplingAbsDataset", "SensorPDEDataset",
+                            "TyvekDataset"};
+  std::uint64_t hash = 14695981039346656037ULL;
+  const auto mix = [&](unsigned char byte) { hash = (hash ^ byte) * 1099511628211ULL; };
+  for (const auto* field : fields) {
+    if (!includeTyvek && std::string_view(field) == "TyvekDataset") continue;
+    const auto label = ConfigString(config, field);
+    if (label.empty()) return false;
+    std::ifstream input(label.front() == '/' ? label : directory + "/" + label, std::ios::binary);
+    if (!input) return false;
+    for (unsigned char byte : label) mix(byte);
+    mix(0xff);
+    for (char byte; input.get(byte);) mix(static_cast<unsigned char>(byte));
+    if (!input.eof() || input.bad()) return false;
+    mix(0x00);
+  }
+  return recorded == Form("%016llx", static_cast<unsigned long long>(hash));
+}
 
 uint64_t Key(int eventID, int trackID) {
   return (uint64_t(uint32_t(eventID)) << 32) | uint32_t(trackID);
@@ -36,8 +72,9 @@ std::vector<std::pair<double,double>> LoadRindexTable(const std::string& path) {
     if (line.empty() || line[0]=='#') continue;
     std::istringstream ss(line);
     double wl=0,n=0;
-    if (ss>>wl>>n) out.push_back({wl,n});
+    if (ss>>wl>>n && std::isfinite(wl) && wl > 0 && std::isfinite(n)) out.push_back({wl,n});
   }
+  std::sort(out.begin(), out.end());
   return out;
 }
 
@@ -48,7 +85,8 @@ double InterpRindex(const std::vector<std::pair<double,double>>& tab, double wl)
   auto it=std::lower_bound(tab.begin(),tab.end(),wl,
       [](const auto& a,double v){ return a.first < v; });
   const auto& b=*it; const auto& a=*(it-1);
-  const double f=(wl-a.first)/(b.first-a.first);
+  // Geant4 interpolates in photon energy, proportional to inverse wavelength.
+  const double f=(1./wl-1./a.first)/(1./b.first-1./a.first);
   return a.second+f*(b.second-a.second);
 }
 
@@ -143,10 +181,15 @@ void analyze_general(const char* inputName,
   auto* tDet = dynamic_cast<TTree*>(f->Get("DetectedSignal"));
   auto* tMap = dynamic_cast<TTree*>(f->Get("ChannelMap"));
   auto* tTrig = dynamic_cast<TTree*>(f->Get("TriggerEvent"));
+  auto* tStats = dynamic_cast<TTree*>(f->Get("RunStatistics"));
   auto* tPrimary = dynamic_cast<TTree*>(f->Get("PrimaryTruth"));
   auto* tCfg = dynamic_cast<TTree*>(f->Get("RunConfig"));
   if (!tTrack || !tTV || !tPho || !tInc || !tDet || !tMap || !tTrig) {
     std::cerr << "Missing one or more required general-schema ntuples.\n";
+    return;
+  }
+  if (tCfg && tCfg->GetEntries() > 1) {
+    std::cerr << "Analyze one RunID per ROOT file.\n";
     return;
   }
 
@@ -161,20 +204,16 @@ void analyze_general(const char* inputName,
   std::string coreMaterial;
   std::string coreRindexPath;
   if (tCfg && tCfg->GetEntries()>0) {
-    char coreMat[128] = {};
-    char coreProfRi[256] = {};
-    char waterRi[256] = {};
-    char acrylicRi[256] = {};
-    if (tCfg->GetBranch("CoreMaterial")) tCfg->SetBranchAddress("CoreMaterial",coreMat);
-    if (tCfg->GetBranch("CoreProfileRindexDataset")) tCfg->SetBranchAddress("CoreProfileRindexDataset",coreProfRi);
-    if (tCfg->GetBranch("WaterRindexDataset")) tCfg->SetBranchAddress("WaterRindexDataset",waterRi);
-    if (tCfg->GetBranch("AcrylicRindexDataset")) tCfg->SetBranchAddress("AcrylicRindexDataset",acrylicRi);
     tCfg->GetEntry(0);
-    coreMaterial = coreMat;
-    if (coreProfRi[0]) coreRindexPath = dataDir + "/" + coreProfRi;
-    else if (coreMaterial=="Water" && waterRi[0]) coreRindexPath = dataDir + "/" + waterRi;
-    else if (coreMaterial=="Acrylic" && acrylicRi[0]) coreRindexPath = dataDir + "/" + acrylicRi;
+    coreMaterial = ConfigString(tCfg, "CoreMaterial");
+    if (VerifyOpticalBundle(tCfg, dataDir)) {
+      auto label = ConfigString(tCfg, "CoreProfileRindexDataset");
+      if (label.empty() && coreMaterial=="Water") label = ConfigString(tCfg, "WaterRindexDataset");
+      if (label.empty() && coreMaterial=="Acrylic") label = ConfigString(tCfg, "AcrylicRindexDataset");
+      if (!label.empty()) coreRindexPath = label.front() == '/' ? label : dataDir + "/" + label;
+    }
   }
+  if (coreRindexPath.empty()) std::cerr << "Optical bundle could not be verified; Cherenkov theory residual omitted.\n";
   const auto coreRindex = coreRindexPath.empty() ? std::vector<std::pair<double,double>>{} : LoadRindexTable(coreRindexPath);
 
   std::unordered_map<uint64_t,TrackInfo> tracks;
@@ -396,13 +435,27 @@ void analyze_general(const char* inputName,
   TH1D* hTrigDt = new TH1D("hTrigDt","Top-bottom scintillator time difference;t_{bottom}-t_{top} (ns);Events",200,-100,100);
   long long nAll=0,nTrig=0;
   for(Long64_t i=0;i<tTrig->GetEntries();++i){tTrig->GetEntry(i);++nAll;if(trig)++nTrig;hTrigE->Fill(etop,ebot);if(ttop>=0&&tbot>=0)hTrigDt->Fill(tbot-ttop);}
+  auto* generatedLeaf = tStats ? tStats->GetLeaf("GeneratedEvents") : nullptr;
+  auto* triggeredLeaf = tStats ? tStats->GetLeaf("TriggeredEvents") : nullptr;
+  long long generatedEvents = 0, triggeredEvents = 0;
+  if (generatedLeaf && triggeredLeaf) {
+    for (Long64_t i=0; i<tStats->GetEntries(); ++i) {
+      tStats->GetEntry(i);
+      generatedEvents += generatedLeaf->GetValueLong64();
+      triggeredEvents += triggeredLeaf->GetValueLong64();
+    }
+  }
+  const TString triggerSummary = generatedEvents > 0
+      ? Form("Run trigger acceptance: %lld / %lld (%.3f%%)", triggeredEvents,
+             generatedEvents, 100.0 * triggeredEvents / generatedEvents)
+      : Form("Run trigger acceptance unavailable (stored rows: %lld, passed: %lld)", nAll, nTrig);
 
   TH1D* hFunnel = new TH1D("hFunnel",Form("Core-origin transport funnel -- %s;Stage;Photons",sourceLabel.Data()),5,0,5);
   hFunnel->GetXaxis()->SetBinLabel(1,"Generated in Core");hFunnel->GetXaxis()->SetBinLabel(2,"Reach Core boundary");hFunnel->GetXaxis()->SetBinLabel(3,"Extracted to readout");hFunnel->GetXaxis()->SetBinLabel(4,"Readout incident");hFunnel->GetXaxis()->SetBinLabel(5,"Detected");
   hFunnel->SetBinContent(1,nCoreGenerated);hFunnel->SetBinContent(2,nCoreWall);hFunnel->SetBinContent(3,nCoreExtract);hFunnel->SetBinContent(4,coreIncidentPhotons.size());hFunnel->SetBinContent(5,coreDetectedPhotons.size());
 
   TCanvas c("c","General Cherenkov analysis",1200,700); c.Print(pdf+"[");
-  c.Clear(); TLatex tx; tx.SetNDC();tx.SetTextSize(.035);tx.DrawLatex(.08,.90,Form("General analysis: %s",sourceLabel.Data()));tx.DrawLatex(.08,.83,Form("Input: %s",inputName));tx.DrawLatex(.08,.76,Form("Generated selected photons: %lld",nGenerated));tx.DrawLatex(.08,.69,Form("Trigger rows: %lld, passed: %lld (%.3f%%)",nAll,nTrig,nAll?100.0*nTrig/nAll:0));tx.DrawLatex(.08,.62,Form("Readout-incident selected photons: %zu",incidentPhotons.size()));tx.DrawLatex(.08,.55,Form("Detected selected photons: %zu",detectedPhotons.size()));c.Print(pdf);
+  c.Clear(); TLatex tx; tx.SetNDC();tx.SetTextSize(.035);tx.DrawLatex(.08,.90,Form("General analysis: %s",sourceLabel.Data()));tx.DrawLatex(.08,.83,Form("Input: %s",inputName));tx.DrawLatex(.08,.76,Form("Generated selected photons: %lld",nGenerated));tx.DrawLatex(.08,.69,triggerSummary);tx.DrawLatex(.08,.62,Form("Readout-incident selected photons: %zu",incidentPhotons.size()));tx.DrawLatex(.08,.55,Form("Detected selected photons: %zu",detectedPhotons.size()));c.Print(pdf);
   c.Clear();hPrimaryE->Draw();c.Print(pdf); c.Clear();hZenith->Draw();c.Print(pdf);
   c.Clear();hCorePath->Draw();c.Print(pdf);
   c.Clear();hLocalEdepDx->Draw();c.Print(pdf);

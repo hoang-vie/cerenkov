@@ -49,6 +49,65 @@ struct Rect2D {
   G4double v1 = 0.0;
 };
 
+struct BoxBounds {
+  std::array<G4double, 3> low;
+  std::array<G4double, 3> high;
+};
+
+BoxBounds Bounds(const G4ThreeVector& center, const G4ThreeVector& halfSize) {
+  const G4ThreeVector half(std::abs(halfSize.x()), std::abs(halfSize.y()), std::abs(halfSize.z()));
+  const auto low = center - half;
+  const auto high = center + half;
+  return {{low.x(), low.y(), low.z()}, {high.x(), high.y(), high.z()}};
+}
+
+// Partition each intersecting box into disjoint pieces outside the cut.
+void SubtractBox(std::vector<BoxBounds>& boxes, const BoxBounds& cut) {
+  std::vector<BoxBounds> remaining;
+  for (auto box : boxes) {
+    BoxBounds overlap;
+    bool intersects = true;
+    for (int axis = 0; axis < 3; ++axis) {
+      overlap.low[axis] = std::max(box.low[axis], cut.low[axis]);
+      overlap.high[axis] = std::min(box.high[axis], cut.high[axis]);
+      intersects &= overlap.high[axis] - overlap.low[axis] > kGeomEps;
+    }
+    if (!intersects) {
+      remaining.push_back(box);
+      continue;
+    }
+    for (int axis = 0; axis < 3; ++axis) {
+      if (overlap.low[axis] - box.low[axis] > kGeomEps) {
+        auto piece = box;
+        piece.high[axis] = overlap.low[axis];
+        remaining.push_back(piece);
+      }
+      if (box.high[axis] - overlap.high[axis] > kGeomEps) {
+        auto piece = box;
+        piece.low[axis] = overlap.high[axis];
+        remaining.push_back(piece);
+      }
+      box.low[axis] = overlap.low[axis];
+      box.high[axis] = overlap.high[axis];
+    }
+  }
+  boxes = std::move(remaining);
+}
+
+G4VSolid* BuildTyvekSolid(const std::vector<BoxBounds>& pieces) {
+  if (pieces.empty()) return nullptr;
+  auto* shell = new G4MultiUnion("TyvekShell");
+  for (const auto& box : pieces) {
+    const G4ThreeVector low(box.low[0], box.low[1], box.low[2]);
+    const G4ThreeVector high(box.high[0], box.high[1], box.high[2]);
+    const auto half = 0.5 * (high - low);
+    auto* piece = new G4Box("TyvekPiece", half.x(), half.y(), half.z());
+    shell->AddNode(*piece, G4Transform3D(G4RotationMatrix(), 0.5 * (high + low)));
+  }
+  shell->Voxelize();
+  return shell;
+}
+
 std::vector<Rect2D> MergeTouchingRects(std::vector<Rect2D> rects) {
   if (rects.size() <= 1) return rects;
   bool merged = true;
@@ -963,8 +1022,8 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
                                        "AcrylicPhysical", fLogicWorld, false, 0, fCheckOverlaps);
   }
 
-  G4VSolid* tyvekBase = nullptr;
-  G4Box* punchHole = nullptr;
+  std::vector<BoxBounds> tyvekPieces;
+  G4ThreeVector holeHalf;
   G4OpticalSurface* tyvekSurface = nullptr;
   if (tTyv > 0.0) {
     G4ThreeVector tyvIn, tyvOut;
@@ -976,13 +1035,13 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
       tyvOut = G4ThreeVector(hx + tShell + tTyv, hy + tShell + tTyv, hz + tShell + tTyv);
     }
 
-    tyvekBase = new G4SubtractionSolid(
-        "TyvekShellBase",
-        new G4Box("TyvekOuter", tyvOut.x(), tyvOut.y(), tyvOut.z()),
-        new G4Box("TyvekInner", tyvIn.x(), tyvIn.y(), tyvIn.z()));
-    punchHole = new G4Box("ReadoutHole", 0.5*fTyvekHoleSize.x(),
-                          0.5*fTyvekHoleSize.y(),
-                          0.5*(tTyv - tyvekClearance) + kTyvekHolePadding);
+    // Build only the surviving shell material. A Boolean subtraction with
+    // tiled apertures can leave an empty or very thin solid that cannot sample
+    // its surface reliably during Geant4's overlap check.
+    tyvekPieces.push_back(Bounds(G4ThreeVector(), tyvOut));
+    SubtractBox(tyvekPieces, Bounds(G4ThreeVector(), tyvIn));
+    holeHalf = G4ThreeVector(0.5*fTyvekHoleSize.x(), 0.5*fTyvekHoleSize.y(),
+                            0.5*(tTyv - tyvekClearance) + kTyvekHolePadding);
     tyvekSurface = BuildTyvekSurface();
   }
 
@@ -1004,8 +1063,6 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
   fLogicSensor = new G4LogicalVolume(solidSensor, readoutBulk, "SensorBox");
   RegisterVolume(fLogicSensor, 4, "Readout");
 
-  auto* holes = (tTyv > 0.0) ? new G4MultiUnion("TyvekReadoutHoles") : nullptr;
-  G4bool hasHole = false;
   G4int channelID = 0;
   std::array<std::vector<std::pair<G4double, G4double>>, 6> faceCoords;
 
@@ -1036,13 +1093,13 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
       const G4double v = uv.second;
 
       auto* rot = BuildFaceRotation(face);
-      const G4ThreeVector posHole = (*rot) * G4ThreeVector(u, v, tyvekCenter);
       const G4ThreeVector posGel  = (*rot) * G4ThreeVector(u, v, surfaceDistance + 0.5*tGel);
       const G4ThreeVector posSen  = (*rot) * G4ThreeVector(u, v, surfaceDistance + tGel + 0.5*tSensor);
 
-      if (holes) {
-        holes->AddNode(*punchHole, G4Transform3D(*rot, posHole));
-        hasHole = true;
+      if (!tyvekPieces.empty()) {
+        const auto posHole = (*rot) * G4ThreeVector(u, v, tyvekCenter);
+        // Face rotations only permute or flip the world axes.
+        SubtractBox(tyvekPieces, Bounds(posHole, (*rot) * holeHalf));
       }
 
       auto* physC = new G4PVPlacement(G4Transform3D(*rot, posGel), fLogicCoupling,
@@ -1082,22 +1139,13 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
     }
   }
 
-  if (tyvekBase) {
-    G4VSolid* tyvekSolid = tyvekBase;
-    if (hasHole) {
-      holes->Voxelize();
-      tyvekSolid = new G4SubtractionSolid("TyvekShell", tyvekBase, holes);
-    } else {
-      delete holes;
-    }
+  if (auto* tyvekSolid = BuildTyvekSolid(tyvekPieces)) {
     fLogicTyvek = new G4LogicalVolume(tyvekSolid, fOptics.DummyTyvek(), "TyvekLogic");
     RegisterVolume(fLogicTyvek, 7, "Tyvek");
     G4LogicalVolume* mother = insideTyvek ? fLogicCore : fLogicWorld;
     new G4PVPlacement(nullptr, G4ThreeVector(), fLogicTyvek,
                       "TyvekPhysical", mother, false, 0, fCheckOverlaps);
     new G4LogicalSkinSurface("TyvekSkin", fLogicTyvek, tyvekSurface);
-  } else {
-    delete holes;
   }
 
   BuildCouplingWrapIfEnabled(faceCoords, tyvekSurface);

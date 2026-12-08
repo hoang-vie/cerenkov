@@ -130,7 +130,9 @@ outward normal.
 > Tyvek cutout is oversized along only one axis (for example `tyvekHoleSize 4 3 0.1 mm`
 > or `3 4 0.1 mm` with `couplingSize 3 3 1 mm`), the lower collar automatically
 > fills only the axis with positive clearance and leaves the zero-margin wall
-> sealed directly by the main `Tyvek` sheet without geometric overlap.
+> bounded directly by the main `Tyvek` sheet. The sheet contains only the solid
+> material left after cutting the apertures. If the apertures consume the entire
+> sheet, the geometry omits its physical volume.
 
 ---
 
