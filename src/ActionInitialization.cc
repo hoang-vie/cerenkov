@@ -10,8 +10,8 @@ ActionInitialization::ActionInitialization() : G4VUserActionInitialization() {}
 ActionInitialization::~ActionInitialization() {}
 
 void ActionInitialization::BuildForMaster() const {
-  // Validate gun vectors on the master so an invalid macro fails before
-  // Geant4 can defer the command to event-processing workers.
+  // The master validates gun vectors and records the CRY source bounds
+  // before opening the shared ROOT output.
   fMasterGeneratorMessenger = std::make_unique<PrimaryGeneratorMessenger>(nullptr);
   SetUserAction(new RunAction);
 }

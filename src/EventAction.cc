@@ -262,8 +262,11 @@ void EventAction::EndOfEventAction(const G4Event* event) {
   const G4double coincidence = det ? det->GetCoincidenceWindow()/ns : 100.0;
   const G4double integration = det ? det->GetScintIntegrationWindow()/ns : 100.0;
 
+  const auto pulseTime = (det && det->GetTriggerPulseTimeMode() == "thresholdCrossing")
+      ? CherenkovTrigger::PulseTime::ThresholdCrossing
+      : CherenkovTrigger::PulseTime::FirstDeposit;
   const auto decision = CherenkovTrigger::Evaluate(
-      fScintTopDeposits, fScintBottomDeposits, threshold, coincidence, integration);
+      fScintTopDeposits, fScintBottomDeposits, threshold, coincidence, integration, pulseTime);
   fTriggerPassed = decision.passed;
   fTriggerTopTimeNs = decision.topTimeNs;
   fTriggerBottomTimeNs = decision.bottomTimeNs;

@@ -1,0 +1,61 @@
+# CRY muons on a solid 50 mm PMMA cube with nominal full-face readout.
+/control/verbose 1
+/run/verbose 1
+/run/numberOfThreads 12
+
+/detector/coreProfile PMMA_SNO_A
+/detector/coreSize 50 50 50 mm
+/detector/useOuterShell false
+/detector/outerShellThickness 0 mm
+/detector/tyvekPosition Outside
+/detector/setTyvekThickness 0.2 mm
+
+# Four 25 mm squares exactly tile each 50 mm face. The matching apertures
+# occupy the flat faces, leaving Tyvek around the outer edges and corners.
+/detector/sensorMode DirectSiPM
+/detector/readoutSize 25 25 0.5 mm
+/detector/couplingProfile PDMS_Generic
+/detector/couplingSize 25 25 1 mm
+/detector/tyvekHoleSize 25 25 0.2 mm
+/readout/uniformGrid 2 2 25 25
+
+# Keep the same paddle geometry and coincidence as the six-SiPM acrylic example.
+/detector/scintSize 50 10 50 mm
+/detector/scintGap 15 mm
+/detector/scintGapMode stackEnvelope
+/detector/wrapCouplingSides false
+/detector/sourceDistance 20 mm
+/trigger/scintThreshold 0.1 MeV
+/trigger/integrationWindow 100 ns
+/trigger/coincidenceWindow 100 ns
+/trigger/pulseTimeMode firstDeposit
+
+/output/fileName cry_acrylic_5cm_24sipm_triggered
+/output/eventMode triggered
+/output/incidentDetail minimal
+/output/photonBirthDetail basic
+/output/coreBoundaryMode firstExit
+/output/coreBoundaryDetail basic
+/output/boundaryDebug false
+/output/maxOpticalBounces 0
+/output/compressionLevel 6
+
+/run/initialize
+
+/generator/mode CRY
+/CRY/timeMode relative
+/CRY/axisMode legacySwap
+/CRY/input returnGammas 0
+/CRY/input returnElectrons 0
+/CRY/input returnNeutrons 0
+/CRY/input returnProtons 0
+/CRY/input returnPions 0
+/CRY/input returnMuons 1
+/CRY/input date 6-18-2026
+/CRY/input latitude 4.63
+/CRY/input altitude 0
+/CRY/input subboxLength 0.15
+/CRY/update
+
+/run/printProgress 1000
+/run/beamOn 100000

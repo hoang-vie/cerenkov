@@ -34,6 +34,7 @@
 /run/initialize
 /generator/mode CRY
 /CRY/timeMode relative
+/CRY/axisMode rightHanded
 /CRY/input returnGammas 0
 /CRY/input returnElectrons 0
 /CRY/input returnNeutrons 0

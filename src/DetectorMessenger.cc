@@ -2,8 +2,6 @@
 #include "DetectorConstruction.hh"
 
 #include "G4Exception.hh"
-#include "G4LogicalBorderSurface.hh"
-#include "G4LogicalSkinSurface.hh"
 #include "G4RunManager.hh"
 #include "G4StateManager.hh"
 #include "G4Threading.hh"
@@ -113,6 +111,18 @@ DetectorMessenger::DetectorMessenger(DetectorConstruction* detector)
   fTyvekThicknessCmd = new G4UIcmdWithADoubleAndUnit("/detector/setTyvekThickness", this);
   fTyvekThicknessCmd->SetDefaultUnit("mm");
 
+  fTyvekAirGapCmd = new G4UIcmdWithADoubleAndUnit("/detector/tyvekAirGap", this);
+  fTyvekAirGapCmd->SetDefaultUnit("mm");
+  fTyvekAirGapCmd->SetParameterName("gap", false);
+  fTyvekAirGapCmd->SetRange("gap>=0");
+  fTyvekAirGapCmd->SetGuidance("Air gap between the radiator or shell and Outside Tyvek.");
+
+  fWorldMinHalfSizeCmd = new G4UIcmdWith3VectorAndUnit("/detector/worldMinHalfSize", this);
+  fWorldMinHalfSizeCmd->SetDefaultUnit("mm");
+  fWorldMinHalfSizeCmd->SetParameterName("x", "y", "z", false);
+  fWorldMinHalfSizeCmd->SetRange("x>=0 && y>=0 && z>=0");
+  fWorldMinHalfSizeCmd->SetGuidance("Minimum World half-sizes along X, Y and Z.");
+
   fLegacySiPMOffsetCmd = new G4UIcmdWithADoubleAndUnit("/detector/setSiPMOffsetY", this);
   fLegacySiPMOffsetCmd->SetDefaultUnit("mm");
 
@@ -167,6 +177,8 @@ DetectorMessenger::DetectorMessenger(DetectorConstruction* detector)
 
   fIntegrationWindowCmd = new G4UIcmdWithADoubleAndUnit("/trigger/integrationWindow", this);
   fIntegrationWindowCmd->SetDefaultUnit("ns");
+  fTriggerPulseTimeModeCmd = new G4UIcmdWithAString("/trigger/pulseTimeMode", this);
+  fTriggerPulseTimeModeCmd->SetCandidates("firstDeposit thresholdCrossing");
   fIntegrationWindowCmd->SetParameterName("integrationWindow", false);
   fIntegrationWindowCmd->SetRange("integrationWindow>=0");
 
@@ -216,6 +228,8 @@ DetectorMessenger::DetectorMessenger(DetectorConstruction* detector)
       static_cast<G4UIcommand*>(fLegacyAcrylicThicknessCmd),
       static_cast<G4UIcommand*>(fLegacyUseAcrylicShellCmd),
       static_cast<G4UIcommand*>(fTyvekThicknessCmd),
+      static_cast<G4UIcommand*>(fTyvekAirGapCmd),
+      static_cast<G4UIcommand*>(fWorldMinHalfSizeCmd),
       static_cast<G4UIcommand*>(fLegacySiPMOffsetCmd),
       static_cast<G4UIcommand*>(fScintGapCmd),
       static_cast<G4UIcommand*>(fScintGapModeCmd),
@@ -231,6 +245,7 @@ DetectorMessenger::DetectorMessenger(DetectorConstruction* detector)
       static_cast<G4UIcommand*>(fScintThresholdCmd),
       static_cast<G4UIcommand*>(fCoincidenceWindowCmd),
       static_cast<G4UIcommand*>(fIntegrationWindowCmd),
+      static_cast<G4UIcommand*>(fTriggerPulseTimeModeCmd),
       static_cast<G4UIcommand*>(fEventModeCmd),
       static_cast<G4UIcommand*>(fIncidentDetailCmd),
       static_cast<G4UIcommand*>(fPhotonBirthDetailCmd),
@@ -263,6 +278,8 @@ DetectorMessenger::~DetectorMessenger() {
   delete fLegacyAcrylicThicknessCmd;
   delete fLegacyUseAcrylicShellCmd;
   delete fTyvekThicknessCmd;
+  delete fTyvekAirGapCmd;
+  delete fWorldMinHalfSizeCmd;
   delete fLegacySiPMOffsetCmd;
   delete fScintGapCmd;
   delete fScintGapModeCmd;
@@ -278,6 +295,7 @@ DetectorMessenger::~DetectorMessenger() {
   delete fScintThresholdCmd;
   delete fCoincidenceWindowCmd;
   delete fIntegrationWindowCmd;
+  delete fTriggerPulseTimeModeCmd;
   delete fEventModeCmd;
   delete fIncidentDetailCmd;
   delete fPhotonBirthDetailCmd;
@@ -304,9 +322,7 @@ G4bool DetectorMessenger::GeometryChangeAllowed() const {
 
 void DetectorMessenger::GeometryChanged() const {
   if (G4StateManager::GetStateManager()->GetCurrentState() == G4State_Idle) {
-    G4LogicalBorderSurface::CleanSurfaceTable();
-    G4LogicalSkinSurface::CleanSurfaceTable();
-    G4RunManager::GetRunManager()->ReinitializeGeometry();
+    G4RunManager::GetRunManager()->ReinitializeGeometry(true);
   }
 }
 
@@ -320,7 +336,8 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
       command == fOuterShellThicknessCmd || command == fUseOuterShellCmd ||
       command == fOuterShellProfileCmd ||
       command == fLegacyAcrylicThicknessCmd || command == fLegacyUseAcrylicShellCmd ||
-      command == fTyvekThicknessCmd || command == fLegacySiPMOffsetCmd ||
+      command == fTyvekThicknessCmd || command == fTyvekAirGapCmd ||
+      command == fWorldMinHalfSizeCmd || command == fLegacySiPMOffsetCmd ||
       command == fScintGapCmd || command == fScintGapModeCmd ||
       command == fSourceDistanceCmd || command == fCouplingProfileCmd ||
       command == fSensorModeCmd || command == fUniformGridCmd ||
@@ -356,6 +373,8 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
   else if (command == fOuterShellProfileCmd) fDetector->SetOuterShellProfile(value);
   else if (command == fLegacyAcrylicThicknessCmd) fDetector->SetAcrylicThickness(fLegacyAcrylicThicknessCmd->GetNewDoubleValue(value));
   else if (command == fLegacyUseAcrylicShellCmd) fDetector->SetUseAcrylicShell(fLegacyUseAcrylicShellCmd->GetNewBoolValue(value));
+  else if (command == fTyvekAirGapCmd) fDetector->SetTyvekAirGap(fTyvekAirGapCmd->GetNewDoubleValue(value));
+  else if (command == fWorldMinHalfSizeCmd) fDetector->SetWorldMinHalfSize(fWorldMinHalfSizeCmd->GetNew3VectorValue(value));
   else if (command == fTyvekThicknessCmd) fDetector->SetTyvekThickness(fTyvekThicknessCmd->GetNewDoubleValue(value));
   else if (command == fLegacySiPMOffsetCmd) fDetector->SetSiPMOffsetY(fLegacySiPMOffsetCmd->GetNewDoubleValue(value));
   else if (command == fScintGapCmd) fDetector->SetScintGap(fScintGapCmd->GetNewDoubleValue(value));
@@ -417,6 +436,7 @@ void DetectorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
   else if (command == fCouplingFileCmd) fDetector->SetCouplingFile(value);
   else if (command == fScintThresholdCmd) fDetector->SetScintThreshold(fScintThresholdCmd->GetNewDoubleValue(value));
   else if (command == fCoincidenceWindowCmd) fDetector->SetCoincidenceWindow(fCoincidenceWindowCmd->GetNewDoubleValue(value));
+  else if (command == fTriggerPulseTimeModeCmd) fDetector->SetTriggerPulseTimeMode(value);
   else if (command == fIntegrationWindowCmd) fDetector->SetScintIntegrationWindow(fIntegrationWindowCmd->GetNewDoubleValue(value));
   else if (command == fEventModeCmd) fDetector->SetOutputEventMode(value);
   else if (command == fIncidentDetailCmd) fDetector->SetIncidentDetail(value);

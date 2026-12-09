@@ -21,6 +21,9 @@
 #include "G4Version.hh"
 #include "Randomize.hh"
 
+#include <cmath>
+#include <cstdlib>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -394,6 +397,13 @@ RunAction::RunAction() {
   am->CreateNtupleFColumn("CouplingWrapThickness_mm");                      // 162
   am->CreateNtupleSColumn("CRYAxisMode");                                   // 163
 
+  // general-v1.12: append-only trigger pulse-time mode, Tyvek air gap, and World half-size (164..168).
+  am->CreateNtupleSColumn("TriggerPulseTimeMode");                          // 164
+  am->CreateNtupleFColumn("TyvekAirGap_mm");                                // 165
+  am->CreateNtupleFColumn("WorldHalfX_mm");                                 // 166
+  am->CreateNtupleFColumn("WorldHalfY_mm");                                 // 167
+  am->CreateNtupleFColumn("WorldHalfZ_mm");                                 // 168
+
   am->FinishNtuple(kRunConfig);
 
   am->CreateNtuple("ChannelMap", "Readout channel geometry");
@@ -537,6 +547,31 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
       G4RunManager::GetRunManager()->GetUserDetectorConstruction());
   auto* am = G4AnalysisManager::Instance();
 
+  const auto* gen = dynamic_cast<const PrimaryGeneratorAction*>(
+      G4RunManager::GetRunManager()->GetUserPrimaryGeneratorAction());
+  const G4bool usesCRY = gen ? gen->GetGeneratorMode() == "CRY"
+                             : G4Threading::IsMasterThread() && CherenkovMetadata::MasterUsesCRY;
+  if (det && usesCRY) {
+    std::istringstream config(gen ? std::string(gen->GetCRYConfigString())
+                                 : CherenkovMetadata::MasterCRYConfig);
+    std::string subbox;
+    for (std::string key, value; config >> key >> value;) {
+      if (key == "subboxLength") subbox = value;
+    }
+    if (!subbox.empty()) {
+      const G4double halfSubbox = 0.5 * std::atof(subbox.c_str()) * m;
+      const auto worldHalf = det->GetWorldHalfSize();
+      if (!std::isfinite(halfSubbox) || halfSubbox <= 0.0 ||
+          halfSubbox >= worldHalf.x() || halfSubbox >= worldHalf.z() ||
+          std::abs(det->GetGunPosY()) >= worldHalf.y()) {
+        G4Exception("RunAction::BeginOfRunAction", "CRYSubboxExceedsWorld", FatalException,
+                    "CRY requires a positive subboxLength and a source plane strictly inside World. "
+                    "Increase /detector/worldMinHalfSize or reduce subboxLength.");
+        return;
+      }
+    }
+  }
+
   if (det) {
     am->SetCompressionLevel(det->GetCompressionLevel());
     const G4String file = det->GetOutputFileName() + "_run" +
@@ -549,8 +584,6 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
     return;
   }
 
-  const auto* gen = dynamic_cast<const PrimaryGeneratorAction*>(
-      G4RunManager::GetRunManager()->GetUserPrimaryGeneratorAction());
   fCRYTimeStart_s = (gen && gen->GetGeneratorMode() == "CRY")
       ? gen->GetCRYTimeSimulated() : 0.0;
 
@@ -578,7 +611,7 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
   am->FillNtupleFColumn(kRunConfig,13,coupling.z()/mm);
   am->FillNtupleFColumn(kRunConfig,14,hole.x()/mm);
   am->FillNtupleFColumn(kRunConfig,15,hole.y()/mm);
-  am->FillNtupleFColumn(kRunConfig,16,det->GetOuterShellThickness()/mm);
+  am->FillNtupleFColumn(kRunConfig,16,det->GetUseOuterShell() ? det->GetOuterShellThickness()/mm : 0.0);
   am->FillNtupleFColumn(kRunConfig,17,det->GetTyvekThickness()/mm);
   am->FillNtupleFColumn(kRunConfig,18,det->GetScintGap()/mm);
   am->FillNtupleFColumn(kRunConfig,19,det->GetSourceDistance()/mm);
@@ -656,7 +689,7 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
   const G4double defaultCut = physics ? physics->GetDefaultCutValue() : -1.0;
   const auto* optical = G4OpticalParameters::Instance();
 
-  am->FillNtupleSColumn(kRunConfig,62,"general-v1.11");
+  am->FillNtupleSColumn(kRunConfig,62,"general-v1.12");
   am->FillNtupleIColumn(kRunConfig,63,nThreads);
   am->FillNtupleSColumn(kRunConfig,64,"CLHEP::RanecuEngine");
   am->FillNtupleSColumn(kRunConfig,65,"1.7");
@@ -683,12 +716,13 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
   const auto* shellProfile = det->GetMaterialProfile(det->GetOuterShellProfileName());
   const auto* couplingProfile = det->GetMaterialProfile(det->GetCouplingProfileName());
 
+  const G4bool isDirectSiPM = (det->GetSensorMode() == "DirectSiPM");
   am->FillNtupleFColumn(kRunConfig,75,static_cast<G4float>(acrAbsRange.first));
   am->FillNtupleFColumn(kRunConfig,76,static_cast<G4float>(acrAbsRange.second));
   am->FillNtupleSColumn(kRunConfig,77,"Geant4EndpointClamp; validity stored explicitly");
   am->FillNtupleSColumn(kRunConfig,78,det->GetCouplingAbsDataset());
-  am->FillNtupleSColumn(kRunConfig,79,"OpticalGrease_PDMS_Generic");
-  am->FillNtupleSColumn(kRunConfig,80,"Hamamatsu_S13360-3050CS_effective_PDE");
+  am->FillNtupleSColumn(kRunConfig,79,couplingProfile ? couplingProfile->materialLabel : "");
+  am->FillNtupleSColumn(kRunConfig,80,isDirectSiPM ? "Hamamatsu_S13360-3050CS_effective_PDE" : "ConcentratorInput_Aperture");
   am->FillNtupleSColumn(kRunConfig,81,CherenkovBuildInfo::ProjectRevision);
   am->FillNtupleFColumn(kRunConfig,82,static_cast<G4float>(acrRindexRange.first));
   am->FillNtupleFColumn(kRunConfig,83,static_cast<G4float>(acrRindexRange.second));
@@ -705,14 +739,14 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
   am->FillNtupleSColumn(kRunConfig,94,waterProfile ? waterProfile->rayleighStatus : "");
   am->FillNtupleSColumn(kRunConfig,95,"Geant4EndpointClamp; compare photon wavelengths to per-dataset valid ranges");
   am->FillNtupleSColumn(kRunConfig,96,"CoreLogicalVolumeBoundary");
-  am->FillNtupleSColumn(kRunConfig,97,"Hamamatsu_typical_PDE_curve_Vover=3V");
+  am->FillNtupleSColumn(kRunConfig,97,isDirectSiPM ? "Hamamatsu_typical_PDE_curve_Vover=3V" : "NotApplicable");
   am->FillNtupleSColumn(kRunConfig,98,det->GetOpticalDataFingerprint());
 
   am->FillNtupleSColumn(kRunConfig,99,det->GetMaterialProfileRegistryVersion());
   am->FillNtupleSColumn(kRunConfig,100,"general-v1.6 RunConfig columns 0-98 preserved");
   FillRoleColumns(am, kRunConfig, 101, coreProfile, det);
   am->FillNtupleIColumn(kRunConfig,116,det->GetUseOuterShell()?1:0);
-  am->FillNtupleFColumn(kRunConfig,117,det->GetOuterShellThickness()/mm);
+  am->FillNtupleFColumn(kRunConfig,117,det->GetUseOuterShell() ? det->GetOuterShellThickness()/mm : 0.0);
   FillRoleColumns(am, kRunConfig, 118, shellProfile, det);
   FillRoleColumns(am, kRunConfig, 133, couplingProfile, det);
 
@@ -742,7 +776,14 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
       static_cast<G4float>(det->GetWrapCouplingSides()
           ? det->EffectiveCouplingWrapThickness()/mm
           : det->GetCouplingWrapThickness()/mm));
-  am->FillNtupleSColumn(kRunConfig,163,gen ? gen->GetCryAxisMode() : "legacySwap");
+  am->FillNtupleSColumn(kRunConfig,163,gen ? gen->GetCryAxisMode() : "Unknown");
+
+  am->FillNtupleSColumn(kRunConfig,164,det->GetTriggerPulseTimeMode());
+  am->FillNtupleFColumn(kRunConfig,165,det->GetTyvekAirGap()/mm);
+  const auto worldHalf = det->GetWorldHalfSize();
+  am->FillNtupleFColumn(kRunConfig,166,worldHalf.x()/mm);
+  am->FillNtupleFColumn(kRunConfig,167,worldHalf.y()/mm);
+  am->FillNtupleFColumn(kRunConfig,168,worldHalf.z()/mm);
 
   am->AddNtupleRow(kRunConfig);
 

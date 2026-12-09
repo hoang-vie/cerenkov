@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -17,6 +18,7 @@
 class DetectorMessenger;
 class G4LogicalVolume;
 class G4Material;
+class G4MaterialPropertiesTable;
 class G4OpticalSurface;
 class G4VPhysicalVolume;
 
@@ -94,9 +96,11 @@ public:
   void SetAcrylicThickness(G4double value) { SetOuterShellThickness(value); }
   void SetUseAcrylicShell(G4bool value) { SetUseOuterShell(value); }
   void SetTyvekThickness(G4double value) { fTyvekThickness = value; }
+  void SetTyvekAirGap(G4double value) { fTyvekAirGap = value; }
   void SetScintGap(G4double value) { fScintGap = value; }
   void SetScintGapMode(G4String mode);
   void SetSourceDistance(G4double value) { fSourceDist = value; }
+  void SetWorldMinHalfSize(const G4ThreeVector& size) { fWorldMinHalf = size; }
   void SetWrapCouplingSides(G4bool value) { fWrapCouplingSides = value; }
   void SetCouplingWrapThickness(G4double value) { fCouplingWrapThickness = value; }
 
@@ -105,6 +109,7 @@ public:
   void SetScintThreshold(G4double value) { fScintThreshold = value; }
   void SetCoincidenceWindow(G4double value) { fCoincidenceWindow = value; }
   void SetScintIntegrationWindow(G4double value) { fScintIntegrationWindow = value; }
+  void SetTriggerPulseTimeMode(G4String mode);
 
   void SetOutputEventMode(G4String mode);
   void SetIncidentDetail(G4String mode);
@@ -161,6 +166,10 @@ public:
   G4double GetOuterShellThickness() const { return fOuterShellThickness; }
   G4double GetAcrylicThickness() const { return GetOuterShellThickness(); }
   G4double GetTyvekThickness() const { return fTyvekThickness; }
+  G4double GetTyvekAirGap() const {
+    return fTyvekConfig == "Outside" && fTyvekThickness > 0.0 ? fTyvekAirGap : 0.0;
+  }
+  G4ThreeVector GetWorldHalfSize() const { return fWorldHalf; }
   G4double GetScintGap() const { return fScintGap; }
   G4String GetScintGapMode() const { return fScintGapMode; }
   G4double GetSourceDistance() const { return fSourceDist; }
@@ -172,6 +181,7 @@ public:
   G4double GetScintThreshold() const { return fScintThreshold; }
   G4double GetCoincidenceWindow() const { return fCoincidenceWindow; }
   G4double GetScintIntegrationWindow() const { return fScintIntegrationWindow; }
+  const G4String& GetTriggerPulseTimeMode() const { return fTriggerPulseTimeMode; }
 
   G4String GetOutputEventMode() const { return fOutputEventMode; }
   G4String GetIncidentDetail() const { return fIncidentDetail; }
@@ -250,6 +260,13 @@ private:
   G4Material* fOuterShellMat = nullptr;
   G4Material* fCouplingMat = nullptr;
 
+  // The surface registry is global. Reuse the surfaces and own their tables here.
+  G4OpticalSurface* fTyvekSurface = nullptr;
+  G4OpticalSurface* fGelInterface = nullptr;
+  std::array<G4OpticalSurface*, 2> fSensorSurfaces{};
+  std::unique_ptr<G4MaterialPropertiesTable> fTyvekSurfaceProperties;
+  std::array<std::unique_ptr<G4MaterialPropertiesTable>, 2> fSensorSurfaceProperties;
+
   G4LogicalVolume* fLogicWorld = nullptr;
   G4LogicalVolume* fLogicCore = nullptr;
   G4LogicalVolume* fLogicOuterShell = nullptr;
@@ -280,6 +297,9 @@ private:
   G4double fOuterShellThickness = 3.0*mm;
   G4bool fUseOuterShell = true;
   G4double fTyvekThickness = 0.1*mm;
+  G4double fTyvekAirGap = 0.0;
+  G4ThreeVector fWorldMinHalf;
+  G4ThreeVector fWorldHalf;
   G4double fScintGap = 15.0*mm;
   G4String fScintGapMode = "fixedRadiatorGap";
   G4double fSourceDist = 20.0*mm;
@@ -290,6 +310,7 @@ private:
   G4double fScintThreshold = 0.0*MeV;
   G4double fCoincidenceWindow = 100.0*ns;
   G4double fScintIntegrationWindow = 100.0*ns;
+  G4String fTriggerPulseTimeMode = "firstDeposit";
 
   G4String fOutputEventMode = "thinAll";
   G4String fIncidentDetail = "auto";

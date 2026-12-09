@@ -9,6 +9,10 @@
 #include "G4UIcmdWithoutParameter.hh"
 #include "G4UIdirectory.hh"
 #include "PrimaryGeneratorAction.hh"
+#include "SimulationMetadata.hh"
+
+#include <fstream>
+#include <sstream>
 
 PrimaryGeneratorMessenger::PrimaryGeneratorMessenger(PrimaryGeneratorAction* action)
   : fAction(action) {
@@ -25,8 +29,6 @@ PrimaryGeneratorMessenger::PrimaryGeneratorMessenger(PrimaryGeneratorAction* act
   fPolarizationCmd->SetRange("x != 0 || y != 0 || z != 0");
   fPolarizationCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
 
-  if (!fAction) return;  // Master-side vector validation only.
-
   fCRYDir = new G4UIdirectory("/CRY/");
   fCRYDir->SetGuidance("CRY configuration.");
 
@@ -39,6 +41,12 @@ PrimaryGeneratorMessenger::PrimaryGeneratorMessenger(PrimaryGeneratorAction* act
   fUpdateCmd = new G4UIcmdWithoutParameter("/CRY/update", this);
   fUpdateCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
 
+  fModeCmd = new G4UIcmdWithAString("/generator/mode", this);
+  fModeCmd->SetCandidates("CRY Gun");
+  fModeCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
+
+  if (!fAction) return;
+
   fTimeModeCmd = new G4UIcmdWithAString("/CRY/timeMode", this);
   fTimeModeCmd->SetCandidates("relative absolute zero");
   fTimeModeCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
@@ -48,10 +56,6 @@ PrimaryGeneratorMessenger::PrimaryGeneratorMessenger(PrimaryGeneratorAction* act
   fAxisModeCmd->SetGuidance(
       "CRY (x,y)->(X,Z) axis mapping: legacySwap (det=-1) or rightHanded (-y->+Z, det=+1).");
   fAxisModeCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
-
-  fModeCmd = new G4UIcmdWithAString("/generator/mode", this);
-  fModeCmd->SetCandidates("CRY Gun");
-  fModeCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
 
   fParticleCmd = new G4UIcmdWithAString("/generator/particle", this);
   fParticleCmd->AvailableForStates(G4State_PreInit, G4State_Idle);
@@ -96,7 +100,25 @@ PrimaryGeneratorMessenger::~PrimaryGeneratorMessenger() {
 }
 
 void PrimaryGeneratorMessenger::SetNewValue(G4UIcommand* command, G4String value) {
-  if (!fAction) return;
+  if (!fAction) {
+    if (command == fModeCmd) {
+      CherenkovMetadata::MasterUsesCRY = (value == "CRY");
+    } else if (command == fInputCmd) {
+      fCRYInput += value + " ";
+    } else if (command == fUpdateCmd && !fCRYInput.empty()) {
+      CherenkovMetadata::MasterCRYConfig.swap(fCRYInput);
+      fCRYInput.clear();
+    } else if (command == fFileCmd) {
+      std::ifstream in(value.c_str());
+      if (in) {
+        std::ostringstream setup;
+        for (std::string token; in >> token;) setup << token << ' ';
+        CherenkovMetadata::MasterCRYConfig = setup.str();
+        fCRYInput.clear();
+      }
+    }
+    return;
+  }
   if (command == fInputCmd) {
     fAction->InputCRY();
     fCRYInput += value;

@@ -31,6 +31,11 @@ These definitions are intentionally separate. `RootPrimaryTrackID==0` or `Source
 ## Ntuples
 
 ### `RunConfig`
+The `general-v1.12` columns 164--168 record the trigger pulse-time mode,
+realized Outside Tyvek gap, and realized World half-sizes. The shell
+thickness fields in current files report 0 for a disabled shell. Readers
+of older files should also consult `UseOuterShell`.
+
 One metadata row per run. `general-v1.11` preserves the complete `general-v1.10` RunConfig prefix (columns 0--159) unchanged and appends flexible geometry/generator controls at columns 160--163 (`ScintGapMode`, `WrapCouplingSides`, `CouplingWrapThickness_mm`, `CRYAxisMode`). Earlier prefixes (`general-v1.10` at 0--159, `general-v1.9` at 0--156, `general-v1.8` at 0--153, and `general-v1.6` at 0--98) therefore remain unchanged for backward analysis compatibility. Columns 99--147 contain authoritative profile-aware metadata for the active `Core`, `OuterShell`, and `Coupling` bulk-material roles. Columns 148--153 contain explicitly declared empirical absorption-validity ranges (`*AbsMeasuredMin_nm`, `*AbsMeasuredMax_nm`) for those three roles. `*AbsValidMin_nm` / `*AbsValidMax_nm` describe numerical/tabulated transport support, whereas `*AbsMeasuredMin_nm` / `*AbsMeasuredMax_nm` describe direct empirical validity; an undeclared measured range is stored as `(-1,-1)` nm.
 
 The legacy `Acrylic*`, `Water*`, and older coupling fields remain present in columns 0--98 so existing analysis continues to work. For new code, the appended role/profile fields are authoritative. R2E is a metadata/schema refactor only: it does not broaden which profiles are permitted for OuterShell or Coupling and does not alter any material table, geometry, or optical process. The pre-existing exact-file `OpticalDataFingerprint_FNV1a64` remains an optical-data-bundle fingerprint; profile selection is recorded explicitly by the new role fields.

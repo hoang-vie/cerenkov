@@ -140,29 +140,6 @@ std::vector<Rect2D> MergeTouchingRects(std::vector<Rect2D> rects) {
   return rects;
 }
 
-G4VSolid* BuildRectUnionSolid(const G4String& prefix,
-                                const std::vector<Rect2D>& rects,
-                                G4double halfDepth) {
-  if (rects.empty()) return nullptr;
-  auto makeBox = [&](const G4String& name, const Rect2D& r) {
-    return new G4Box(name, 0.5*(r.u1 - r.u0), 0.5*(r.v1 - r.v0), halfDepth);
-  };
-  if (rects.size() == 1 &&
-      std::abs(rects[0].u0 + rects[0].u1) <= kGeomEps &&
-      std::abs(rects[0].v0 + rects[0].v1) <= kGeomEps) {
-    return makeBox(prefix, rects[0]);
-  }
-  auto* u = new G4MultiUnion(prefix);
-  for (std::size_t i = 0; i < rects.size(); ++i) {
-    const auto& r = rects[i];
-    const G4ThreeVector shift(0.5*(r.u0 + r.u1), 0.5*(r.v0 + r.v1), 0.0);
-    u->AddNode(*makeBox(prefix + "_" + std::to_string(i), r),
-               G4Transform3D(G4RotationMatrix(), shift));
-  }
-  u->Voxelize();
-  return u;
-}
-
 void AppendCollarLayerToUnion(
     G4MultiUnion* targetUnion,
     const G4String& tag,
@@ -201,49 +178,29 @@ void AppendCollarLayerToUnion(
   outerRects = MergeTouchingRects(std::move(outerRects));
   cutRects = MergeTouchingRects(std::move(cutRects));
 
-  // Verify at least one outer rectangle extends beyond the merged cuts.
-  std::vector<Rect2D> activeOuter;
-  for (const auto& o : outerRects) {
-    bool coveredByCut = false;
-    for (const auto& c : cutRects) {
-      if (c.u0 <= o.u0 + 1.0e-5*mm && c.u1 >= o.u1 - 1.0e-5*mm &&
-          c.v0 <= o.v0 + 1.0e-5*mm && c.v1 >= o.v1 - 1.0e-5*mm) {
-        coveredByCut = true;
-        break;
-      }
+  // Build the remaining material as boxes so overlap checks can sample thin strips.
+  std::vector<BoxBounds> pieces;
+  for (const auto& outer : outerRects) {
+    std::vector<BoxBounds> remaining{
+        {{outer.u0, outer.v0, -halfZ}, {outer.u1, outer.v1, halfZ}}};
+    for (const auto& cut : cutRects) {
+      SubtractBox(remaining, {{cut.u0, cut.v0, -halfZ}, {cut.u1, cut.v1, halfZ}});
     }
-    if (!coveredByCut) activeOuter.push_back(o);
-  }
-  if (activeOuter.empty()) return;
-
-  // Pad cut edges along any boundary flush with outerRects so subtraction never
-  // creates degenerate coplanar faces along V or U borders.
-  for (auto& c : cutRects) {
-    bool padU0 = false, padU1 = false, padV0 = false, padV1 = false;
-    for (const auto& o : activeOuter) {
-      if (o.v1 > c.v0 - 1.0e-5*mm && o.v0 < c.v1 + 1.0e-5*mm) {
-        if (std::abs(c.u0 - o.u0) <= 1.0e-5*mm) padU0 = true;
-        if (std::abs(c.u1 - o.u1) <= 1.0e-5*mm) padU1 = true;
-      }
-      if (o.u1 > c.u0 - 1.0e-5*mm && o.u0 < c.u1 + 1.0e-5*mm) {
-        if (std::abs(c.v0 - o.v0) <= 1.0e-5*mm) padV0 = true;
-        if (std::abs(c.v1 - o.v1) <= 1.0e-5*mm) padV1 = true;
-      }
+    for (const auto& piece : pieces) {
+      SubtractBox(remaining, piece);
     }
-    if (padU0) c.u0 -= 1.0*um;
-    if (padU1) c.u1 += 1.0*um;
-    if (padV0) c.v0 -= 1.0*um;
-    if (padV1) c.v1 += 1.0*um;
+    pieces.insert(pieces.end(), remaining.begin(), remaining.end());
   }
-
-  auto* outerSolid = BuildRectUnionSolid(tag + "_Outer", activeOuter, halfZ);
-  auto* cutSolid = BuildRectUnionSolid(tag + "_Cut", cutRects, halfZ + kTyvekHolePadding);
-  if (!outerSolid || !cutSolid) return;
-
-  auto* faceWrap = new G4SubtractionSolid(tag, outerSolid, cutSolid);
-  const G4ThreeVector pos = (*rot) * G4ThreeVector(0.0, 0.0, zCenter);
-  targetUnion->AddNode(*faceWrap, G4Transform3D(*rot, pos));
-  hasSolids = true;
+  for (std::size_t i = 0; i < pieces.size(); ++i) {
+    const auto& piece = pieces[i];
+    const G4ThreeVector low(piece.low[0], piece.low[1], piece.low[2]);
+    const G4ThreeVector high(piece.high[0], piece.high[1], piece.high[2]);
+    const auto half = 0.5 * (high - low);
+    const auto pos = (*rot) * (0.5 * (high + low) + G4ThreeVector(0.0, 0.0, zCenter));
+    auto* solid = new G4Box(tag + "_" + std::to_string(i), half.x(), half.y(), half.z());
+    targetUnion->AddNode(*solid, G4Transform3D(*rot, pos));
+  }
+  hasSolids |= !pieces.empty();
 }
 }  // namespace
 
@@ -273,6 +230,10 @@ DetectorConstruction::DetectorConstruction() {
 DetectorConstruction::~DetectorConstruction() {
   delete fMessenger;
   for (auto* rot : fRotations) delete rot;
+  if (fTyvekSurface) fTyvekSurface->SetMaterialPropertiesTable(nullptr);
+  for (auto* surface : fSensorSurfaces) {
+    if (surface) surface->SetMaterialPropertiesTable(nullptr);
+  }
 }
 
 void DetectorConstruction::SetTyvekPosition(const G4String& pos) {
@@ -398,6 +359,16 @@ void DetectorConstruction::SetPmmaAbsFile(G4String filename) {
       "ExplicitAbsTableOverride;MeasuredValidityFromProfile;"
       "NumericalSupportFromDataset;OutsideSupport_Geant4EndpointClamp",
       "DetectorConstruction::SetPmmaAbsFile");
+  if (auto* profile = fOptics.FindProfile("PMMA_SNO_A")) {
+    if (profile->absDataset ==
+        "PMMA_SNO_UVT_SampleA_ABS_Measured300to500_Model200to900.txt") {
+      profile->absMeasuredMinNm = 300.0;
+      profile->absMeasuredMaxNm = 500.0;
+    } else {
+      profile->absMeasuredMinNm = -1.0;
+      profile->absMeasuredMaxNm = -1.0;
+    }
+  }
 }
 
 void DetectorConstruction::SetCouplingFile(G4String filepath) {
@@ -418,6 +389,16 @@ void DetectorConstruction::SetSensorMode(G4String mode) {
   } else {
     G4Exception("DetectorConstruction::SetSensorMode", "InvalidSensorMode",
                 JustWarning, "Use DirectSiPM or ConcentratorInput.");
+  }
+}
+
+void DetectorConstruction::SetTriggerPulseTimeMode(G4String mode) {
+  const auto selected = ToLowerAscii(mode);
+  if (selected == "firstdeposit") fTriggerPulseTimeMode = "firstDeposit";
+  else if (selected == "thresholdcrossing") fTriggerPulseTimeMode = "thresholdCrossing";
+  else {
+    G4Exception("DetectorConstruction::SetTriggerPulseTimeMode", "InvalidPulseTimeMode",
+                FatalException, "Use firstDeposit or thresholdCrossing.");
   }
 }
 
@@ -677,13 +658,13 @@ G4double DetectorConstruction::ComputeVerticalEnvelopeY() const {
 
   G4double envY = hy + tShell;
   if (!insideTyvek && tTyv > 0.0) {
-    envY = std::max(envY, hy + tShell + tTyv);
+    envY = std::max(envY, hy + tShell + GetTyvekAirGap() + tTyv);
   }
   const G4bool hasVerticalReadout = fPlanes[kPlusY].enabled || fPlanes[kMinusY].enabled;
   if (hasVerticalReadout) {
     envY = std::max(envY, hy + tShell + tGel + tSensor);
   }
-  if (fWrapCouplingSides && tGel > 0.0 && (insideTyvek || tTyv <= 2.0*um) && !hasVerticalReadout) {
+  if (fWrapCouplingSides && tGel > 0.0 && (insideTyvek || tTyv <= 2.0*um || GetTyvekAirGap() > 0.0) && !hasVerticalReadout) {
     // Side-face collars can reach up to tWrap past hy + tShell if +/-Y planes are absent.
     const G4bool hasSideWrap = fPlanes[kPlusX].enabled || fPlanes[kMinusX].enabled ||
                                fPlanes[kPlusZ].enabled || fPlanes[kMinusZ].enabled;
@@ -708,7 +689,7 @@ G4double DetectorConstruction::ComputeScintTopY() const {
   }
   // stackEnvelope: exact pre-v2 formula.
   const G4double sensorTop = hy + tShell + fCouplingSize.z() + fReadoutSize.z();
-  const G4double tyvekTop = (fTyvekConfig == "Inside") ? hy : hy + tShell + fTyvekThickness;
+  const G4double tyvekTop = (fTyvekConfig == "Inside") ? hy : hy + tShell + GetTyvekAirGap() + fTyvekThickness;
   return std::max(sensorTop, tyvekTop) + fScintGap + halfScintY;
 }
 
@@ -731,10 +712,14 @@ void DetectorConstruction::ValidateConfiguration() const {
   positive3(fScintSize, "Scintillator");
   positive3(fReadoutSize, "Readout element");
   positive3(fCouplingSize, "Coupling element");
-  if (fOuterShellThickness < 0.0 || fTyvekThickness < 0.0 ||
-      fScintGap < 0.0 || fSourceDist < 0.0 || fCouplingWrapThickness < 0.0) {
+  if (fOuterShellThickness < 0.0 || fTyvekThickness < 0.0 || fTyvekAirGap < 0.0 ||
+      fScintGap < 0.0 || fSourceDist < 0.0 || fCouplingWrapThickness < 0.0 ||
+      fWorldMinHalf.x() < 0.0 || fWorldMinHalf.y() < 0.0 || fWorldMinHalf.z() < 0.0) {
     fatal("NegativeGeometryParameter",
           "Thicknesses, wrap width, scintillator gap and source distance must be >= 0.");
+  }
+  if (fTyvekAirGap > 0.0 && fTyvekConfig == "Inside") {
+    fatal("InvalidTyvekAirGap", "A positive Tyvek air gap requires Outside Tyvek.");
   }
   if (fUseOuterShell && fOuterShellThickness <= 0.0) {
     fatal("ZeroOuterShell", "Outer shell is enabled but outer-shell thickness is not > 0.");
@@ -809,35 +794,38 @@ void DetectorConstruction::ValidateConfiguration() const {
 }
 
 G4OpticalSurface* DetectorConstruction::BuildTyvekSurface() {
-  auto* tyvekSurface = new G4OpticalSurface("TyvekSurface");
-  tyvekSurface->SetType(dielectric_metal);
-  tyvekSurface->SetModel(unified);
-  tyvekSurface->SetFinish(ground);
+  if (fTyvekSurface) return fTyvekSurface;
   std::vector<G4double> e, r;
   fOptics.ReadOpticalData(fOptics.DataPath(fOptics.TyvekDataset()), e, r, true);
-  auto* mpt = new G4MaterialPropertiesTable();
-  mpt->AddProperty("REFLECTIVITY", e, r);
-  tyvekSurface->SetMaterialPropertiesTable(mpt);
-  return tyvekSurface;
+  fTyvekSurfaceProperties = std::make_unique<G4MaterialPropertiesTable>();
+  fTyvekSurfaceProperties->AddProperty("REFLECTIVITY", e, r);
+  fTyvekSurface = new G4OpticalSurface("TyvekSurface");
+  fTyvekSurface->SetType(dielectric_metal);
+  fTyvekSurface->SetModel(unified);
+  fTyvekSurface->SetFinish(ground);
+  fTyvekSurface->SetMaterialPropertiesTable(fTyvekSurfaceProperties.get());
+  return fTyvekSurface;
 }
 
 G4OpticalSurface* DetectorConstruction::BuildSensorSurface() {
-  auto* sensorSurface = new G4OpticalSurface("SensorSurface");
-  sensorSurface->SetType(dielectric_metal);
-  sensorSurface->SetFinish(polished);
-  sensorSurface->SetModel(glisur);
-  std::vector<G4double> ePde, pde;
-  fOptics.ReadOpticalData(fOptics.DataPath(fOptics.SensorPdeDataset()), ePde, pde, true);
-  std::vector<G4double> efficiency = pde;
-  if (fSensorMode == "ConcentratorInput") {
-    std::fill(efficiency.begin(), efficiency.end(), 0.0);
-  }
-  std::vector<G4double> reflectivity(ePde.size(), 0.0);
-  auto* sensorMpt = new G4MaterialPropertiesTable();
-  sensorMpt->AddProperty("EFFICIENCY", ePde, efficiency);
-  sensorMpt->AddProperty("REFLECTIVITY", ePde, reflectivity);
-  sensorSurface->SetMaterialPropertiesTable(sensorMpt);
-  return sensorSurface;
+  const G4bool aperture = fSensorMode == "ConcentratorInput";
+  const std::size_t mode = aperture ? 1 : 0;
+  auto*& surface = fSensorSurfaces[mode];
+  if (surface) return surface;
+  std::vector<G4double> energies, efficiency;
+  fOptics.ReadOpticalData(fOptics.DataPath(fOptics.SensorPdeDataset()), energies, efficiency, true);
+  if (aperture) std::fill(efficiency.begin(), efficiency.end(), 0.0);
+  std::vector<G4double> reflectivity(energies.size(), 0.0);
+  auto& properties = fSensorSurfaceProperties[mode];
+  properties = std::make_unique<G4MaterialPropertiesTable>();
+  properties->AddProperty("EFFICIENCY", energies, efficiency);
+  properties->AddProperty("REFLECTIVITY", energies, reflectivity);
+  surface = new G4OpticalSurface(aperture ? "ApertureSurface" : "SensorSurface");
+  surface->SetType(dielectric_metal);
+  surface->SetFinish(polished);
+  surface->SetModel(glisur);
+  surface->SetMaterialPropertiesTable(properties.get());
+  return surface;
 }
 
 G4OpticalSurface* DetectorConstruction::BuildCouplingWrapIfEnabled(
@@ -858,13 +846,15 @@ G4OpticalSurface* DetectorConstruction::BuildCouplingWrapIfEnabled(
   const G4double halfCU = 0.5*fCouplingSize.x();
   const G4double halfCV = 0.5*fCouplingSize.y();
   const G4bool outsideHasSheet = !insideTyvek && tTyv > 0.0;
+  const G4double sheetStart = GetTyvekAirGap();
+  const G4double sheetEnd = outsideHasSheet ? sheetStart + tTyv : 0.0;
   const G4bool holeWider = outsideHasSheet &&
       (fTyvekHoleSize.x() > fCouplingSize.x() + kGeomEps ||
        fTyvekHoleSize.y() > fCouplingSize.y() + kGeomEps);
 
   auto hasFaceBandB = [&](G4int f) {
     if (faceCoords[f].empty()) return false;
-    const G4double zS = outsideHasSheet ? std::min(tTyv, tGel) : 0.0;
+    const G4double zS = std::min(sheetEnd, tGel);
     return (tGel - zS) > 1.0e-5*mm;
   };
   const G4bool hasUpperY = hasFaceBandB(kPlusY) || hasFaceBandB(kMinusY);
@@ -881,11 +871,29 @@ G4OpticalSurface* DetectorConstruction::BuildCouplingWrapIfEnabled(
     const G4double surfaceDistance = ext.halfNormal + tShell;
     auto* rot = BuildFaceRotation(face);
 
+    const G4double hGap = std::min(sheetStart, tGel);
+    if (hGap > 1.0e-5*mm) {
+      // Perpendicular Tyvek starts at the transverse edge of the gap.
+      const G4double edgeExtension = std::min(tWrap, sheetStart);
+      const bool sideX = face == kPlusX || face == kMinusX;
+      const bool sideZ = face == kPlusZ || face == kMinusZ;
+      const bool hasYReadout = !faceCoords[kPlusY].empty() || !faceCoords[kMinusY].empty();
+      const bool hasZReadout = !faceCoords[kPlusZ].empty() || !faceCoords[kMinusZ].empty();
+      const auto boundU = sideX ? rz + (hasZReadout ? 0.0 : edgeExtension) : rx + edgeExtension;
+      const auto boundV = (sideX || sideZ) ? ry + (hasYReadout ? 0.0 : edgeExtension)
+                                            : rz + edgeExtension;
+      AppendCollarLayerToUnion(
+          wrapUnion, "CouplingWrapGap_F" + std::to_string(face), coords,
+          halfCU, halfCV, tWrap, tWrap, boundU, boundV,
+          surfaceDistance + 0.5*hGap, 0.5*hGap, rot, hasSolids);
+    }
+
     // Lower collar inside oversized Tyvek cutouts when hole > coupling.
     // Clamp the collar foot independently per (U, V) axis so zero margin in
     // one direction yields 0 foot width instead of intruding into the main sheet.
     if (holeWider) {
-      const G4double hLower = std::min(tTyv, tGel);
+      const G4double zLow = std::min(sheetStart, tGel);
+      const G4double hLower = std::min(sheetEnd, tGel) - zLow;
       const G4double holeMarginU = std::max(0.0, 0.5*(fTyvekHoleSize.x() - fCouplingSize.x()));
       const G4double holeMarginV = std::max(0.0, 0.5*(fTyvekHoleSize.y() - fCouplingSize.y()));
       const G4double wLowerU = (holeMarginU > 1.0e-5*mm) ? std::min(tWrap, holeMarginU) : 0.0;
@@ -894,18 +902,18 @@ G4OpticalSurface* DetectorConstruction::BuildCouplingWrapIfEnabled(
         AppendCollarLayerToUnion(
             wrapUnion, "CouplingWrapLow_F" + std::to_string(face), coords,
             halfCU, halfCV, wLowerU, wLowerV, ext.halfU, ext.halfV,
-            surfaceDistance + 0.5*hLower, 0.5*hLower, rot, hasSolids);
+            surfaceDistance + zLow + 0.5*hLower, 0.5*hLower, rot, hasSolids);
       }
     }
 
     // Upper collar extending from top of Outside Tyvek (or radiator surface) to tGel.
-    const G4double zStartOffset = outsideHasSheet ? std::min(tTyv, tGel) : 0.0;
+    const G4double zStartOffset = std::min(sheetEnd, tGel);
     const G4double hUpper = tGel - zStartOffset;
     if (hUpper <= 1.0e-5*mm) continue;
 
     G4double boundU = ext.halfU + tShell + tWrap;
     G4double boundV = ext.halfV + tShell + tWrap;
-    if (outsideHasSheet && tTyv > 2.0*um) {
+    if (outsideHasSheet && tTyv > 2.0*um && sheetStart == 0.0) {
       const G4double cornerExtension = std::min(tWrap, tTyv) - kCollarCornerClearance;
       boundU = ext.halfU + tShell + cornerExtension;
       boundV = ext.halfV + tShell + cornerExtension;
@@ -970,18 +978,20 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
   const G4double tTyv = std::max(0.0, fTyvekThickness);
   const G4bool insideTyvek = fTyvekConfig == "Inside";
   const G4double tyvekClearance = insideTyvek ? kInsideTyvekClearance : 0.0;
+  const G4double tyvekGap = GetTyvekAirGap();
   const G4double tGel = fCouplingSize.z();
   const G4double tSensor = fReadoutSize.z();
   const G4double tWrap = fWrapCouplingSides ? EffectiveCouplingWrapThickness() : 0.0;
 
-  const G4double maxReach = std::max({hx, hy, hz}) + tShell + tTyv + tGel + tSensor + tWrap;
+  const G4double maxReach = std::max({hx, hy, hz}) + tShell + tyvekGap + tTyv + tGel + tSensor + tWrap;
   constexpr G4double worldMargin = 100.0*mm;
   const G4double defaultWorldHalf = 3.0*maxReach + fScintGap +
       fScintSize.y() + fSourceDist + worldMargin;
-  const G4double worldHalfX = std::max(defaultWorldHalf, 0.5*fScintSize.x() + worldMargin);
-  const G4double worldHalfY = std::max(defaultWorldHalf, GetGunPosY() + worldMargin);
-  const G4double worldHalfZ = std::max(defaultWorldHalf, 0.5*fScintSize.z() + worldMargin);
+  const G4double worldHalfX = std::max({defaultWorldHalf, 0.5*fScintSize.x() + worldMargin, fWorldMinHalf.x()});
+  const G4double worldHalfY = std::max({defaultWorldHalf, GetGunPosY() + worldMargin, fWorldMinHalf.y()});
+  const G4double worldHalfZ = std::max({defaultWorldHalf, 0.5*fScintSize.z() + worldMargin, fWorldMinHalf.z()});
 
+  fWorldHalf = G4ThreeVector(worldHalfX, worldHalfY, worldHalfZ);
   auto* solidWorld = new G4Box("World", worldHalfX, worldHalfY, worldHalfZ);
   fLogicWorld = new G4LogicalVolume(solidWorld, fOptics.Air(), "World");
   RegisterVolume(fLogicWorld, 2, "World");
@@ -1031,8 +1041,8 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
       tyvIn  = G4ThreeVector(hx - tTyv, hy - tTyv, hz - tTyv);
       tyvOut = G4ThreeVector(hx - tyvekClearance, hy - tyvekClearance, hz - tyvekClearance);
     } else {
-      tyvIn  = G4ThreeVector(hx + tShell, hy + tShell, hz + tShell);
-      tyvOut = G4ThreeVector(hx + tShell + tTyv, hy + tShell + tTyv, hz + tShell + tTyv);
+      tyvIn = G4ThreeVector(hx + tShell + tyvekGap, hy + tShell + tyvekGap, hz + tShell + tyvekGap);
+      tyvOut = tyvIn + G4ThreeVector(tTyv, tTyv, tTyv);
     }
 
     // Build only the surviving shell material. A Boolean subtraction with
@@ -1047,10 +1057,12 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
 
   auto* sensorSurface = BuildSensorSurface();
 
-  auto* gelInterface = new G4OpticalSurface("RadiatorGelSurface");
-  gelInterface->SetType(dielectric_dielectric);
-  gelInterface->SetModel(unified);
-  gelInterface->SetFinish(polished);
+  if (!fGelInterface) {
+    fGelInterface = new G4OpticalSurface("RadiatorGelSurface");
+    fGelInterface->SetType(dielectric_dielectric);
+    fGelInterface->SetModel(unified);
+    fGelInterface->SetFinish(polished);
+  }
 
   auto* solidCoupling = new G4Box("CouplingBox", 0.5*fCouplingSize.x(),
                                   0.5*fCouplingSize.y(), 0.5*tGel);
@@ -1073,7 +1085,7 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
 
     const G4double surfaceDistance = ext.halfNormal + tShell;
     const G4double tyvekCenter = insideTyvek
-        ? ext.halfNormal - 0.5*(tTyv + tyvekClearance) : surfaceDistance + 0.5*tTyv;
+        ? ext.halfNormal - 0.5*(tTyv + tyvekClearance) : surfaceDistance + tyvekGap + 0.5*tTyv;
 
     std::vector<G4double> uniqueU;
     std::vector<G4double> uniqueV;
@@ -1111,10 +1123,10 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
 
       if (fUseOuterShell) {
         new G4LogicalBorderSurface("AcrylicToGel_" + std::to_string(channelID),
-                                   physOuterShell, physC, gelInterface);
+                                   physOuterShell, physC, fGelInterface);
       } else {
         new G4LogicalBorderSurface("CoreToGel_" + std::to_string(channelID),
-                                   physCore, physC, gelInterface);
+                                   physCore, physC, fGelInterface);
       }
       new G4LogicalBorderSurface("GelToSensor_" + std::to_string(channelID),
                                  physC, physS, sensorSurface);

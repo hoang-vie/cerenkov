@@ -48,6 +48,8 @@ private:
   G4UIcmdWithADoubleAndUnit* fLegacyAcrylicThicknessCmd = nullptr;
   G4UIcmdWithABool* fLegacyUseAcrylicShellCmd = nullptr;
   G4UIcmdWithADoubleAndUnit* fTyvekThicknessCmd = nullptr;
+  G4UIcmdWithADoubleAndUnit* fTyvekAirGapCmd = nullptr;
+  G4UIcmdWith3VectorAndUnit* fWorldMinHalfSizeCmd = nullptr;
   G4UIcmdWithADoubleAndUnit* fLegacySiPMOffsetCmd = nullptr;
   G4UIcmdWithADoubleAndUnit* fScintGapCmd = nullptr;
   G4UIcmdWithAString* fScintGapModeCmd = nullptr;
@@ -65,6 +67,7 @@ private:
   G4UIcmdWithADoubleAndUnit* fScintThresholdCmd = nullptr;
   G4UIcmdWithADoubleAndUnit* fCoincidenceWindowCmd = nullptr;
   G4UIcmdWithADoubleAndUnit* fIntegrationWindowCmd = nullptr;
+  G4UIcmdWithAString* fTriggerPulseTimeModeCmd = nullptr;
 
   G4UIcmdWithAString* fEventModeCmd = nullptr;
   G4UIcmdWithAString* fIncidentDetailCmd = nullptr;

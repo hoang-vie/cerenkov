@@ -7,7 +7,7 @@
 /detector/coreProfile Water_Default
 /detector/coreSize 10 10 10 cm
 /detector/scintSize 110 10 110 mm
-/detector/sipmSize 3 3 0.5 mm
+/detector/readoutSize 3 3 0.5 mm
 /detector/couplingSize 3 3 1 mm
 /detector/tyvekHoleSize 3 3 1 mm
 /detector/useOuterShell true
@@ -48,6 +48,7 @@
 
 /generator/mode CRY
 /CRY/timeMode relative
+/CRY/axisMode rightHanded
 /CRY/input returnGammas 0
 /CRY/input returnElectrons 0
 /CRY/input returnNeutrons 0
