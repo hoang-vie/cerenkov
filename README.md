@@ -1,143 +1,194 @@
-# Cerenkov (v2)
+# Cherenkov Detector Simulation with Geant4 V2
 
-`Cerenkov` is a configurable Geant4 simulation of Cherenkov photon generation,
-optical transport, and readout response in a box detector. It supports a water
-or PMMA radiator (`Core`), an optional outer shell (`OuterShell`), optical
-coupling pads (`Coupling`), diffuse Tyvek reflectors (`Tyvek` and optional
-coupling side-wall collars `CouplingWrap`), six independent readout faces
-(`DirectSiPM` or `ConcentratorInput`), and a two-paddle energy-deposit trigger,
-with either a deterministic particle gun or the CRY 1.7 cosmic-ray shower
-generator.
+V2 simulates Cherenkov photon production, optical transport, and detector
+readout in a rectangular radiator. The radiator (`Core`) can be water or
+polymethyl methacrylate (PMMA). Photons can pass through an optional outer
+shell, reflect from Tyvek, and reach readout elements through optical coupling
+pads on any of the six faces. Two scintillator paddles provide the trigger.
+The primary source can be a particle gun or the CRY 1.7 cosmic-ray shower generator.
 
-## Key Improvements in v2
+| Document | Contents |
+|---|---|
+| [Macro guide](macros/README.md) | Detector geometry, materials, readout, trigger, source, and ROOT output settings |
+| [Analysis guide](analysis/README.md) | ROOT input, reconstruction methods, plot definitions, reference results, and per-event normalization |
+| [ROOT schema](SCHEMA.md) and [branch reference](README_TREE_INFO.md) | Tree definitions, branch names, units, and keys for joining records |
 
-- **Modular optical & material management:** Separated material tables,
-  curated `MaterialProfile` capability checks, and deterministic FNV-1a-64
-  provenance fingerprinting into `OpticalDataManager`, unified photon energy
-  conversion via exact `h_Planck * c_light` (`OpticalUnits.hh`), and eliminated
-  duplicate runtime dataset-override code paths.
-- **Decoupled trigger/gun spacing (`/detector/scintGapMode`):** Defaults to
-  `fixedRadiatorGap`, keeping trigger paddle and auto-Y source coordinates
-  strictly invariant when sweeping `CouplingZ`, `ReadoutZ`, `TyvekThickness`,
-  or vertical readout planes, while enforcing overlap safety in
-  `ValidateConfiguration()`. Legacy `stackEnvelope`, `fixedCoreGap`, and
-  `autoEnvelope` modes remain selectable via macro.
-- **Optional coupling side-wall reflector (`/detector/wrapCouplingSides`):**
-  Constructs Tyvek-surface collars around exposed coupling pad walls
-  (`VolumeID = 8`, `CouplingWrap`) to suppress edge light leaks into `World`.
-  Above the sheet (or across the full coupling thickness for `Inside` Tyvek /
-  `tyvekThickness = 0`), the upper collar uses `couplingWrapThickness`; inside
-  an oversized `Outside` Tyvek cutout (`tyvekHoleSize > couplingSize`), the
-  lower collar foot is clamped independently along local `(U, V)` to
-  `min(couplingWrapThickness, 0.5 * (tyvekHoleSize - couplingSize))` and drops
-  to `0` on any zero-margin axis (e.g. `4×3 mm` or `3×4 mm` cutouts around
-  `3×3 mm` coupling pads) so the collar never intrudes into `Tyvek`. Compatible
-  with tiled zero-gap arrays, spaced or anisotropic grids, `Inside` Tyvek, and
-  sheet-free setups.
-- **Multithreaded CRY safety & axis control:** Replaced CRY 1.7's non-thread-safe
-  `CRYParticle::PDGid()` lookup with stateless `ResolveCryPdg()`, added null
-  guards on `RNGWrapper`, and exposed `/CRY/axisMode` (`legacySwap` default or
-  proper right-handed `rightHanded`).
-- **Offline build support & additive schema (`general-v1.11`):** `CMakeLists.txt`
-  accepts `-DCRY_LOCAL_ARCHIVE=...` or `-DCRY_SOURCE_DIR=...` (auto-detecting
-  `third_party/cry_v1.7.tar.gz` if present) and appends columns `160..163`
-  to `RunConfig` while keeping columns `0..159` (`general-v1.6`–`v1.10`)
-  backward-compatible.
+## Repository layout
 
-## Repository Layout
+| Path | Contents |
+|---|---|
+| `src/` | Detector construction, primary generation, optical tracking, trigger, and ROOT output |
+| `include/` | C++ declarations and simulation configuration |
+| `data/` | Refractive-index, absorption, scattering, Tyvek reflectance, and SiPM PDE tables |
+| `macros/` | Examples for particle-gun and CRY runs, geometry, triggers, and output modes |
+| `analysis/` | CERN ROOT macro. The separate analysis workspace also contains Python reporting tools |
+| `third_party/` | Optional location for a local CRY 1.7 archive for offline builds |
 
-- [cherenkov.cc](cherenkov.cc), [CMakeLists.txt](CMakeLists.txt): application entry point (`FTFP_BERT` + `G4EmStandardPhysics_option4` + `G4OpticalPhysics`) and build configuration.
-- `include/`, `src/`: modular Geant4 detector construction, optical material registry, generators, stepping/tracking/event/run actions, trigger decision, and ROOT ntuple writer.
-- `data/`: versioned optical property tables (RINDEX, ABSLENGTH, RAYLEIGH, Tyvek reflectivity, SiPM PDE) and provenance notes.
-- `macros/`: batch and visualization macros plus the detailed configuration guide in [macros/README.md](macros/README.md).
-- [SCHEMA.md](SCHEMA.md), [README_TREE_INFO.md](README_TREE_INFO.md): complete `general-v1.11` ROOT schema, tree join rules, and column reference.
-- [analysis/analyze_general.C](analysis/analyze_general.C): standalone CERN ROOT C++ quick-look analysis macro.
+## Model scope and assumptions
 
-## Build
+- One SiPM detection represents one photon accepted according to the photon
+  detection efficiency (PDE). The model omits dark counts, optical crosstalk,
+  afterpulsing, gain fluctuations, and electronic timing jitter.
+- The reflected component of Tyvek scattering is Lambertian. The reflection
+  probability depends on wavelength. The air gap for an Outside Tyvek sheet
+  defaults to 0 mm. For example, `/detector/tyvekAirGap 0.1 mm` adds a 0.1 mm
+  air layer between the radiator or outer shell and that sheet.
+- A 25 × 25 mm readout element in the PMMA examples is an effective
+  photosensitive area. It uses the typical PDE curve of the 3 × 3 mm
+  Hamamatsu S13360-3050CS. The modeled area is continuous, so gaps between
+  chips in a tiled assembly are omitted.
+- The PMMA SNO UVT Sample A absorption data were measured from 300 to
+  500 nm. The transport table spans 200–900 nm using modeled values
+  outside the measured range.
+- The default polydimethylsiloxane (PDMS) optical grease profile assumes
+  a bulk absorption length of 10 m. A material-specific measurement is
+  needed to characterize the absorption of a particular grease.
 
-Requirements: a C++17 compiler, CMake 3.22 or newer, GNU Make, and Geant4
-(multithreaded build recommended for parallel workers; optional visualization
-drivers for interactive sessions). ROOT is recommended to inspect output trees.
+## Detector configuration
 
-From the repository root:
+**Readout.** `DirectSiPM` records arrival attempts at the readout entrance and
+successful SiPM detections separately. `ConcentratorInput` represents an optical
+aperture and can record the position, direction, and polarization of photons at
+its entrance. Readout layouts can vary by face. The run configuration and
+channel geometry are stored in `RunConfig` and `ChannelMap`.
+
+**Optical properties.** Separate material profiles specify the radiator, outer
+shell, optical coupling, and surfaces. The optical data fingerprint identifies
+the tables used by the simulation and lets the analysis check that it is using
+the same files before comparing results with theoretical expectations.
+
+**Trigger paddle placement.** The default `fixedRadiatorGap` fixes the
+radiator-to-paddle separation. For valid geometries, the paddle and
+automatically positioned source stay fixed when the optical coupling,
+Tyvek, or readout thickness changes. Use `stackEnvelope` to place the paddles
+relative to the envelope of the assembled detector, as in the V1 geometry.
+The macro guide also describes `fixedCoreGap` and `autoEnvelope`.
+
+**Tyvek around the coupling pads.** The main Tyvek sheet and the optional
+coupling side-wall reflectors can be configured separately. When an opening
+in the Outside sheet is larger than the pad, the part of the reflector
+inside that opening is limited by the available clearance along each local
+axis. For example, a 4 × 3 mm opening around a 3 × 3 mm pad has clearance
+along one axis only. Use `/detector/wrapCouplingSides false` to omit the
+side-wall reflectors when reproducing the V1 reference geometry.
+
+**CRY axes and ROOT metadata.** `legacySwap` preserves the historical
+axis convention. `rightHanded` uses a right-handed coordinate transform.
+The `general-v1.12` schema retains the existing `RunConfig` column order
+and records the CRY axis convention, paddle spacing, coupling side-wall
+reflectors, trigger pulse-time convention, Outside Tyvek air gap, and
+World half-sizes.
+
+## Quickstart
+
+Run these commands from the repository root. The build requires a C++17
+compiler, CMake 3.22 or later, GNU Make, and Geant4. Use a multithreaded
+Geant4 build for runs with multiple workers. Interactive visualization
+requires the corresponding drivers in the Geant4 installation.
+
+### 1. Set up Geant4 and build
+
+Replace `/path/to/geant4.sh` with the path from your Geant4 installation.
 
 ```bash
+source /path/to/geant4.sh
 cmake -S . -B build
 cmake --build build -j4
 ```
 
-Helpful CMake options:
+- Set `-DGeant4_DIR=...` if CMake cannot locate Geant4.
+- Set `-DWITH_GEANT4_UIVIS=OFF` for a batch-only build.
+- For an offline build, place the CRY archive at `third_party/cry_v1.7.tar.gz`
+  or point `-DCRY_LOCAL_ARCHIVE=...` or `-DCRY_SOURCE_DIR=...` to a local copy.
+- Reconfigure CMake after changing commits so the next build records the
+  correct revision in `RunConfig`.
 
-- `-DGeant4_DIR=/path/to/lib/cmake/Geant4` if Geant4 is not automatically discovered.
-- `-DWITH_GEANT4_UIVIS=OFF` for headless cluster builds without OpenGL/Qt drivers.
-- `-DCRY_LOCAL_ARCHIVE=/path/to/cry_v1.7.tar.gz` or `-DCRY_SOURCE_DIR=/path/to/CRY-1.7` for offline builds without network access to LLNL.
-- Re-run `cmake -S . -B build` after creating a new Git commit so `BuildInfo.hh` updates `RunConfig.GitCommit` and `GitDirty`.
+### 2. Simulate 50 muon events
 
-## Run an Example
-
-Run inside a dedicated output directory so ROOT files from different runs do not overwrite one another:
-
-```bash
-mkdir -p results_test
-cd results_test
-../build/cherenkov ../macros/example_gun_direct_sipm.mac 12345
-```
-
-Or run the cosmic CRY examples:
+Use a fresh output directory for each run. The commands below copy the
+particle-gun configuration with a reduced event count. The final argument is
+the random seed. If omitted, the application generates a seed and records
+it in `RunConfig`.
 
 ```bash
-../build/cherenkov ../macros/example_direct_sipm.mac 12345
-../build/cherenkov ../macros/example_cry_acrylic_5cm_24sipm_triggered.mac 12345
+mkdir -p results
+run=$(mktemp -d results/gun_example.XXXXXX)
+sed 's|^/run/beamOn 1000$|/run/beamOn 50|' \
+    macros/example_gun_direct_sipm.mac > "$run/run.mac"
+(cd "$run" && ../../build/cherenkov run.mac 12345 > simulation.log 2>&1)
 ```
 
-The second command-line argument sets the random seed (if omitted, a seed is
-generated automatically and recorded in `RunConfig.RNGSeed`). Output filenames
-specified by `/output/fileName` are relative to the current working directory;
-make sure any parent directory exists beforehand.
+For run 0, `/output/fileName` in this macro produces
+`$run/example_gun_direct_sipm_run0.root`.
 
-To learn how to customize geometry, materials, readout layouts, trigger windows,
-and generators, see the step-by-step [Macro Configuration Guide](macros/README.md).
+### 3. Generate a PDF report
 
-## Inspect the ROOT Output
-
-Open the output file with CERN ROOT:
+Keep the `run` variable from step 2. The CERN ROOT macro in this checkout
+can generate a PDF in the run directory. This example selects both muon
+charge signs and passes the optical data path explicitly.
 
 ```bash
-root -l results_test/example_gun_direct_sipm_run0.root
+(cd "$run" && root -l -b -q \
+    '../../analysis/analyze_general.C("example_gun_direct_sipm_run0.root",13,true,"primaryEmitter","../../data")')
 ```
 
-At the ROOT prompt:
+Open `$run/report_example_gun_direct_sipm_run0_PDG13_primaryEmitter.pdf`.
 
-```cpp
-RunConfig->Scan("SchemaVersion:CoreProfile:ScintGapMode:WrapCouplingSides:ChannelCount")
-TriggerEvent->Scan("EventID:TriggerPassed:NOpticalTracks:NIncident:NDetected", "", "", 10)
-Photon->Print()
-SensorIncident->Print()
-DetectedSignal->Print()
-```
-
-Or generate summary diagnostic plots with the included ROOT macro (run from a
-directory where `../data` resolves to `data/`, or pass `dataDir` explicitly):
+If your analysis workspace includes `analysis/analyze_detector.py`, you can
+also generate the Python report. It requires Python 3.10 or later, NumPy,
+Matplotlib, and Uproot 5 or later. Reuse an existing environment if these
+packages are already installed.
 
 ```bash
-cd results_test
-root -l -b -q '../analysis/analyze_general.C("example_gun_direct_sipm_run0.root", 13, true, "primaryEmitter", "../data")'
+python3 -m venv build/analysis_env
+build/analysis_env/bin/python -m pip install numpy matplotlib 'uproot>=5'
+build/analysis_env/bin/python analysis/analyze_detector.py \
+    "$run/example_gun_direct_sipm_run0.root" --data-dir data -o "$run/report"
 ```
 
-| Tree | What a row means |
-|---|---|
-| `RunConfig` | Run configuration, geometry/material/optical provenance, and embedded Git build metadata. |
-| `RunStatistics` | Per-worker generated, triggered, detailed event counts, and CRY simulated time (sum rows for totals). |
-| `TriggerEvent` | Event-level trigger decision, paddle deposits, and optical summary counts (`thinAll` keeps rejected events). |
-| `PrimaryTruth` | Non-optical primary particle kinematics aligned with `TriggerEvent`. |
-| `Track` / `TrackVolume` | Non-optical track ancestry, Core entry/exit points, path lengths, `Edep`, and `DeltaKE`. |
-| `Photon` | One row per optical photon with birth state, transport counters, flags, and terminal `EndReason`. |
-| `CoreBoundaryCrossing` | Optional first optical transmission out of `Core` (`/output/coreBoundaryMode firstExit`). |
-| `SensorIncident` | Optical arrivals at readout entrances before PDE selection (phase space for `ConcentratorInput`). |
-| `DetectedSignal` | Recorded SiPM detections after wavelength-dependent PDE in `DirectSiPM` mode. |
-| `ChannelMap` / `VolumeMap` | Authoritative mapping from `ChannelID` / `VolumeID` to 3D geometry and materials. |
+Open `$run/report/report.pdf`. The analyzer checks the optical data fingerprint
+before using the supplied tables for theoretical comparisons. The optional
+`--audit` requires PyROOT. Load the CERN ROOT environment and verify that the
+same Python interpreter can run `import ROOT`.
 
-See [SCHEMA.md](SCHEMA.md) and [README_TREE_INFO.md](README_TREE_INFO.md) for the
-exact column definitions, join keys (`(RunID, EventID, PhotonID)` / `TrackID`),
-and physical caveats (effective flat-efficiency PDE model, absence of electronics
-jitter/dark-count digitization, and empirical PMMA absorption band `300–500 nm`).
+## Run with the CRY source
+
+Use `macros/example_cry_acrylic_5cm_24sipm_triggered.mac` for the 50 mm PMMA
+radiator and 24 readout channels. Enable `firstExit` to record photons that
+first transmit out of the Core. Use `thinAll` to retain summary information
+for events that fail the trigger. [Macro guide](macros/README.md)
+
+### Reproduce the V1 geometry in a 100,000-event CRY run
+
+The reference macro uses a 50 × 50 × 50 mm PMMA radiator, 24 effective
+25 × 25 mm SiPM areas, 1 mm of PDMS optical grease, and a 0.2 mm Outside
+Tyvek sheet. It disables the reflectors around the coupling pads.
+`stackEnvelope` places the source at an automatic Y coordinate of
+71.5 mm. The reference run used 12 workers, the `legacySwap` CRY axis
+convention, seed 725100, `triggered` event output, and `firstExit`.
+
+```bash
+mkdir -p results
+run=$(mktemp -d results/cry24_v1_geometry.XXXXXX)
+cp macros/example_cry_acrylic_5cm_24sipm_v1_geometry_100k.mac "$run/run.mac"
+(cd "$run" && ../../build/cherenkov run.mac 725100 > simulation.log 2>&1)
+```
+
+The reference macro writes
+`cry_acrylic_5cm_24sipm_v1_geometry_100k_run0.root` for run 0. The standard V2
+CRY macro writes `cry_acrylic_5cm_24sipm_triggered_run0.root`.
+
+To reproduce the historical optical input as well as the geometry, use the
+data from V1 commit `57561e6`. The historical reference run used a separate
+build with optical data fingerprint `47eb185ffc4c509c`. For comparisons,
+also check the random seed, worker count, CRY axis convention, trigger
+settings, and build revision recorded in ROOT. These settings can affect
+which events pass the trigger and the photon counts in each event.
+
+## Analyze an existing run
+
+Keep the original `*_runN.root` file for event-level reanalysis. Derived
+PDFs, CSVs, JSON summaries, and ROOT histograms serve different analysis
+and plotting tasks. The analysis guide explains the source trees,
+denominators, plots, and the campaign with 5,011 triggered events.
+[Analysis guide](analysis/README.md)
