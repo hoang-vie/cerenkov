@@ -21,6 +21,7 @@ class G4Material;
 class G4MaterialPropertiesTable;
 class G4OpticalSurface;
 class G4VPhysicalVolume;
+class G4VSolid;
 
 enum ReadoutFace {
   kPlusX  = 0,
@@ -238,7 +239,6 @@ private:
   };
 
   FaceExtents GetFaceExtents(G4int face) const;
-  G4double ComputeVerticalEnvelopeY() const;
   G4double ComputeScintTopY() const;
   std::vector<std::pair<G4double, G4double>> BuildPlaneCoordinates(G4int face) const;
   G4RotationMatrix* BuildFaceRotation(G4int face);
@@ -248,13 +248,13 @@ private:
 
   G4OpticalSurface* BuildTyvekSurface();
   G4OpticalSurface* BuildSensorSurface();
-  G4OpticalSurface* BuildCouplingWrapIfEnabled(
-      const std::array<std::vector<std::pair<G4double, G4double>>, 6>& faceCoords,
-      G4OpticalSurface* tyvekSurface);
+  G4VSolid* BuildCouplingWrapSolid(
+      const std::array<std::vector<std::pair<G4double, G4double>>, 6>& faceCoords);
 
   OpticalDataManager fOptics;
   DetectorMessenger* fMessenger = nullptr;
   G4bool fCheckOverlaps = true;
+  G4double fVerticalEnvelopeY = 0.0;
 
   G4Material* fCoreMat = nullptr;
   G4Material* fOuterShellMat = nullptr;

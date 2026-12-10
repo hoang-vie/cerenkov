@@ -17,9 +17,10 @@ void ActionInitialization::BuildForMaster() const {
 }
 
 void ActionInitialization::Build() const {
-  SetUserAction(new PrimaryGeneratorAction(""));  
+  auto* generator = new PrimaryGeneratorAction;
+  SetUserAction(generator);
 
-  RunAction* runAction = new RunAction;
+  RunAction* runAction = new RunAction(generator);
   SetUserAction(runAction);
 
   EventAction* eventAction = new EventAction(runAction);

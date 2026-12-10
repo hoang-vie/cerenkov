@@ -6,6 +6,7 @@
 #include "globals.hh"
 
 class G4Run;
+class PrimaryGeneratorAction;
 
 enum NtupleID {
   kTriggerEvent = 0,
@@ -28,7 +29,7 @@ enum NtupleID {
 
 class RunAction : public G4UserRunAction {
 public:
-  RunAction();
+  explicit RunAction(PrimaryGeneratorAction* generator = nullptr);
   ~RunAction() override;
 
   void BeginOfRunAction(const G4Run*) override;
@@ -37,6 +38,7 @@ public:
   void CountEvent(G4bool triggered, G4bool detailsWritten);
 
 private:
+  PrimaryGeneratorAction* fGenerator;
   G4Accumulable<G4int> fGeneratedEvents {0};
   G4Accumulable<G4int> fTriggeredEvents {0};
   G4Accumulable<G4int> fDetailedEvents {0};

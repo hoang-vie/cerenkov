@@ -4,8 +4,10 @@
 #include "G4SystemOfUnits.hh"
 #include "G4ThreeVector.hh"
 #include "G4VUserPrimaryGeneratorAction.hh"
+#include "SimulationMetadata.hh"
 #include "globals.hh"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -19,14 +21,12 @@ class PrimaryGeneratorMessenger;
 
 class PrimaryGeneratorAction : public G4VUserPrimaryGeneratorAction {
 public:
-  explicit PrimaryGeneratorAction(const char* inputfile);
+  PrimaryGeneratorAction();
   ~PrimaryGeneratorAction() override;
 
   void GeneratePrimaries(G4Event*) override;
 
-  void InputCRY();
-  void UpdateCRY(std::string* input);
-  bool CRYFromFile(G4String fileName);
+  void ConfigureCRY(std::shared_ptr<const CherenkovMetadata::CRYConfiguration> config);
   void SetTimeMode(const G4String& mode);
   void SetCryAxisMode(const G4String& mode);
 
@@ -42,7 +42,7 @@ public:
   G4String GetGeneratorMode() const { return fGeneratorMode; }
   G4String GetTimeMode() const { return fTimeMode; }
   G4String GetCryAxisMode() const { return fCryAxisMode; }
-  G4String GetCRYConfigString() const { return fCryConfigString; }
+  G4String GetCRYConfigString() const { return fCryConfig ? fCryConfig->setup : ""; }
   G4String GetGunParticleName() const { return fGunParticleName; }
   G4double GetGunEnergy() const { return fGunEnergy; }
   G4ThreeVector GetGunPosition() const { return fGunPosition; }
@@ -54,7 +54,6 @@ public:
   const G4ParticleGun* GetParticleGun() const { return fParticleGun; }
 
 private:
-  void ConfigureCRY(const std::string& setupString);
   G4String CRYDataDirectory() const;
   G4ThreeVector MapCryPosition(CRYParticle* particle, G4double gunY) const;
   G4ThreeVector MapCryDirection(CRYParticle* particle) const;
@@ -65,12 +64,11 @@ private:
   CRYGenerator* fGenerator = nullptr;
   CRYSetup* fCrySetup = nullptr;
   PrimaryGeneratorMessenger* fMessenger = nullptr;
-  G4int fInputState = -1;
+  std::shared_ptr<const CherenkovMetadata::CRYConfiguration> fCryConfig;
 
   G4String fGeneratorMode = "CRY";
   G4String fTimeMode = "relative";
   G4String fCryAxisMode = "legacySwap";
-  G4String fCryConfigString;
 
   G4String fGunParticleName = "mu-";
   G4double fGunEnergy = 3.0*GeV;

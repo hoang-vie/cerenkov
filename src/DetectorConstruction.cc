@@ -648,31 +648,6 @@ std::vector<std::pair<G4double, G4double>> DetectorConstruction::BuildPlaneCoord
   return coords;
 }
 
-G4double DetectorConstruction::ComputeVerticalEnvelopeY() const {
-  const G4double hy = fCoreHalf.y();
-  const G4double tShell = fUseOuterShell ? fOuterShellThickness : 0.0;
-  const G4double tTyv = std::max(0.0, fTyvekThickness);
-  const G4double tGel = fCouplingSize.z();
-  const G4double tSensor = fReadoutSize.z();
-  const G4bool insideTyvek = (fTyvekConfig == "Inside");
-
-  G4double envY = hy + tShell;
-  if (!insideTyvek && tTyv > 0.0) {
-    envY = std::max(envY, hy + tShell + GetTyvekAirGap() + tTyv);
-  }
-  const G4bool hasVerticalReadout = fPlanes[kPlusY].enabled || fPlanes[kMinusY].enabled;
-  if (hasVerticalReadout) {
-    envY = std::max(envY, hy + tShell + tGel + tSensor);
-  }
-  if (fWrapCouplingSides && tGel > 0.0 && (insideTyvek || tTyv <= 2.0*um || GetTyvekAirGap() > 0.0) && !hasVerticalReadout) {
-    // Side-face collars can reach up to tWrap past hy + tShell if +/-Y planes are absent.
-    const G4bool hasSideWrap = fPlanes[kPlusX].enabled || fPlanes[kMinusX].enabled ||
-                               fPlanes[kPlusZ].enabled || fPlanes[kMinusZ].enabled;
-    if (hasSideWrap) envY = std::max(envY, hy + tShell + EffectiveCouplingWrapThickness());
-  }
-  return envY;
-}
-
 G4double DetectorConstruction::ComputeScintTopY() const {
   const G4double hy = fCoreHalf.y();
   const G4double tShell = fUseOuterShell ? fOuterShellThickness : 0.0;
@@ -685,7 +660,7 @@ G4double DetectorConstruction::ComputeScintTopY() const {
     return hy + tShell + fScintGap + halfScintY;
   }
   if (fScintGapMode == "autoEnvelope") {
-    return ComputeVerticalEnvelopeY() + fScintGap + halfScintY;
+    return fVerticalEnvelopeY + fScintGap + halfScintY;
   }
   // stackEnvelope: exact pre-v2 formula.
   const G4double sensorTop = hy + tShell + fCouplingSize.z() + fReadoutSize.z();
@@ -783,14 +758,6 @@ void DetectorConstruction::ValidateConfiguration() const {
             " extends beyond the radiator face. Reduce count/pitch/offset or use AutoFill.");
     }
   }
-
-  const G4double scintInnerY = ComputeScintTopY() - 0.5*fScintSize.y();
-  const G4double envY = ComputeVerticalEnvelopeY();
-  if (scintInnerY < envY - 1.0e-12*mm) {
-    fatal("ScintillatorOverlap",
-          "Trigger scintillator inner face overlaps the +Y/-Y detector stack under current "
-          "scintGapMode. Increase /detector/scintGap or select autoEnvelope/stackEnvelope.");
-  }
 }
 
 G4OpticalSurface* DetectorConstruction::BuildTyvekSurface() {
@@ -828,13 +795,10 @@ G4OpticalSurface* DetectorConstruction::BuildSensorSurface() {
   return surface;
 }
 
-G4OpticalSurface* DetectorConstruction::BuildCouplingWrapIfEnabled(
-    const std::array<std::vector<std::pair<G4double, G4double>>, 6>& faceCoords,
-    G4OpticalSurface* tyvekSurface) {
+G4VSolid* DetectorConstruction::BuildCouplingWrapSolid(
+    const std::array<std::vector<std::pair<G4double, G4double>>, 6>& faceCoords) {
   const G4double tGel = fCouplingSize.z();
   if (!fWrapCouplingSides || tGel <= 0.0) return nullptr;
-
-  if (!tyvekSurface) tyvekSurface = BuildTyvekSurface();
 
   const G4double tShell = fUseOuterShell ? fOuterShellThickness : 0.0;
   const G4double tTyv = std::max(0.0, fTyvekThickness);
@@ -914,7 +878,7 @@ G4OpticalSurface* DetectorConstruction::BuildCouplingWrapIfEnabled(
     G4double boundU = ext.halfU + tShell + tWrap;
     G4double boundV = ext.halfV + tShell + tWrap;
     if (outsideHasSheet && tTyv > 2.0*um && sheetStart == 0.0) {
-      const G4double cornerExtension = std::min(tWrap, tTyv) - kCollarCornerClearance;
+      const G4double cornerExtension = std::max(0.0, std::min(tWrap, tTyv) - kCollarCornerClearance);
       boundU = ext.halfU + tShell + cornerExtension;
       boundV = ext.halfV + tShell + cornerExtension;
     } else {
@@ -943,13 +907,7 @@ G4OpticalSurface* DetectorConstruction::BuildCouplingWrapIfEnabled(
   }
 
   wrapUnion->Voxelize();
-  fLogicCouplingWrap = new G4LogicalVolume(
-      wrapUnion, fOptics.DummyTyvek(), "CouplingWrapLogic");
-  RegisterVolume(fLogicCouplingWrap, 8, "CouplingWrap");
-  new G4PVPlacement(nullptr, G4ThreeVector(), fLogicCouplingWrap,
-                    "CouplingWrapPhysical", fLogicWorld, false, 0, fCheckOverlaps);
-  new G4LogicalSkinSurface("CouplingWrapSkin", fLogicCouplingWrap, tyvekSurface);
-  return tyvekSurface;
+  return wrapUnion;
 }
 
 G4VPhysicalVolume* DetectorConstruction::Construct() {
@@ -983,6 +941,28 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
   const G4double tSensor = fReadoutSize.z();
   const G4double tWrap = fWrapCouplingSides ? EffectiveCouplingWrapThickness() : 0.0;
 
+  std::array<std::vector<std::pair<G4double, G4double>>, 6> faceCoords;
+  for (G4int face = 0; face < 6; ++face) faceCoords[face] = BuildPlaneCoordinates(face);
+  auto* wrapSolid = BuildCouplingWrapSolid(faceCoords);
+
+  fVerticalEnvelopeY = hy + tShell;
+  if (!insideTyvek) fVerticalEnvelopeY += tyvekGap + tTyv;
+  if (!faceCoords[kPlusY].empty() || !faceCoords[kMinusY].empty()) {
+    fVerticalEnvelopeY = std::max(fVerticalEnvelopeY, hy + tShell + tGel + tSensor);
+  }
+  if (wrapSolid) {
+    G4ThreeVector lower, upper;
+    wrapSolid->BoundingLimits(lower, upper);
+    fVerticalEnvelopeY = std::max({fVerticalEnvelopeY, -lower.y(), upper.y()});
+  }
+  const G4double scintY = ComputeScintTopY();
+  if (scintY - 0.5*fScintSize.y() < fVerticalEnvelopeY - 1.0e-12*mm) {
+    G4Exception("DetectorConstruction::Construct", "ScintillatorOverlap", FatalException,
+                "Trigger scintillator inner face overlaps the +/-Y detector stack under "
+                "the current scintGapMode. Increase /detector/scintGap or select autoEnvelope.");
+    return nullptr;
+  }
+
   const G4double maxReach = std::max({hx, hy, hz}) + tShell + tyvekGap + tTyv + tGel + tSensor + tWrap;
   constexpr G4double worldMargin = 100.0*mm;
   const G4double defaultWorldHalf = 3.0*maxReach + fScintGap +
@@ -999,7 +979,6 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
   auto* physWorld = new G4PVPlacement(nullptr, G4ThreeVector(), fLogicWorld,
                                       "World", nullptr, false, 0, fCheckOverlaps);
 
-  const G4double scintY = ComputeScintTopY();
   auto* solidScint = new G4Box("ScintBox", 0.5*fScintSize.x(),
                                0.5*fScintSize.y(), 0.5*fScintSize.z());
   fLogicScintTop = new G4LogicalVolume(solidScint, fOptics.Scintillator(), "ScintTopLogic");
@@ -1076,10 +1055,7 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
   RegisterVolume(fLogicSensor, 4, "Readout");
 
   G4int channelID = 0;
-  std::array<std::vector<std::pair<G4double, G4double>>, 6> faceCoords;
-
   for (G4int face = 0; face < 6; ++face) {
-    faceCoords[face] = BuildPlaneCoordinates(face);
     const auto& coords = faceCoords[face];
     const auto ext = GetFaceExtents(face);
 
@@ -1160,7 +1136,13 @@ G4VPhysicalVolume* DetectorConstruction::Construct() {
     new G4LogicalSkinSurface("TyvekSkin", fLogicTyvek, tyvekSurface);
   }
 
-  BuildCouplingWrapIfEnabled(faceCoords, tyvekSurface);
+  if (wrapSolid) {
+    fLogicCouplingWrap = new G4LogicalVolume(wrapSolid, fOptics.DummyTyvek(), "CouplingWrapLogic");
+    RegisterVolume(fLogicCouplingWrap, 8, "CouplingWrap");
+    new G4PVPlacement(nullptr, G4ThreeVector(), fLogicCouplingWrap,
+                      "CouplingWrapPhysical", fLogicWorld, false, 0, fCheckOverlaps);
+    new G4LogicalSkinSurface("CouplingWrapSkin", fLogicCouplingWrap, BuildTyvekSurface());
+  }
 
   ++fGeometryVersion;
   return physWorld;

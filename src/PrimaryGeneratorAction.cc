@@ -22,8 +22,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <fstream>
 #include <sstream>
+#include <utility>
 
 #ifndef CRY_DATA_DIR
 #define CRY_DATA_DIR "./CRY-1.7-prefix/src/CRY-1.7/data"
@@ -80,15 +80,11 @@ G4String ToLowerAscii(G4String s) {
 }
 }  // namespace
 
-PrimaryGeneratorAction::PrimaryGeneratorAction(const char* inputfile)
+PrimaryGeneratorAction::PrimaryGeneratorAction()
   : fParticleGun(new G4ParticleGun(1)),
     fParticles(new std::vector<CRYParticle*>),
     fParticleTable(G4ParticleTable::GetParticleTable()) {
   fMessenger = new PrimaryGeneratorMessenger(this);
-
-  if (inputfile && std::string(inputfile).size() > 0) {
-    CRYFromFile(inputfile);
-  }
 }
 
 PrimaryGeneratorAction::~PrimaryGeneratorAction() {
@@ -110,8 +106,10 @@ G4double PrimaryGeneratorAction::GetCRYTimeSimulated() const {
   return fGenerator ? fGenerator->timeSimulated() : 0.0;
 }
 
-void PrimaryGeneratorAction::ConfigureCRY(const std::string& setupString) {
-  auto* setup = new CRYSetup(setupString, CRYDataDirectory().c_str());
+void PrimaryGeneratorAction::ConfigureCRY(
+    std::shared_ptr<const CherenkovMetadata::CRYConfiguration> config) {
+  if (fCryConfig == config) return;
+  auto* setup = new CRYSetup(config->setup, CRYDataDirectory().c_str());
   RNGWrapper<CLHEP::HepRandomEngine>::set(
       CLHEP::HepRandom::getTheEngine(), &CLHEP::HepRandomEngine::flat);
   setup->setRandomFunction(RNGWrapper<CLHEP::HepRandomEngine>::rng);
@@ -120,8 +118,7 @@ void PrimaryGeneratorAction::ConfigureCRY(const std::string& setupString) {
   delete fCrySetup;
   fCrySetup = setup;
   fGenerator = new CRYGenerator(setup);
-  fCryConfigString = setupString;
-  fInputState = 0;
+  fCryConfig = std::move(config);
 }
 
 G4ThreeVector PrimaryGeneratorAction::MapCryPosition(
@@ -178,7 +175,7 @@ void PrimaryGeneratorAction::GeneratePrimaries(G4Event* event) {
     return;
   }
 
-  if (fInputState != 0 || !fGenerator) {
+  if (!fGenerator) {
     AbortPrimaryGeneration(event, "CRYNotInitialized",
                            "CRY mode requires /CRY/input ... followed by /CRY/update, or /CRY/file.");
     return;
@@ -225,29 +222,6 @@ void PrimaryGeneratorAction::GeneratePrimaries(G4Event* event) {
 
   for (auto* p : *fParticles) delete p;
   fParticles->clear();
-}
-
-void PrimaryGeneratorAction::InputCRY() {
-  fInputState = 1;
-}
-
-void PrimaryGeneratorAction::UpdateCRY(std::string* input) {
-  if (!input || (input->empty() && fInputState == 0)) return;
-  ConfigureCRY(*input);
-}
-
-bool PrimaryGeneratorAction::CRYFromFile(G4String fileName) {
-  std::ifstream in(fileName);
-  if (!in) {
-    fInputState = -1;
-    G4Exception("PrimaryGeneratorAction::CRYFromFile", "CRYFileOpenFailed",
-                JustWarning, ("Cannot open CRY input file: " + fileName).c_str());
-    return false;
-  }
-  std::ostringstream setup;
-  for (std::string token; in >> token;) setup << token << ' ';
-  ConfigureCRY(setup.str());
-  return true;
 }
 
 void PrimaryGeneratorAction::SetTimeMode(const G4String& mode) {

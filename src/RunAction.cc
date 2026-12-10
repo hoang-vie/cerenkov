@@ -22,8 +22,6 @@
 #include "Randomize.hh"
 
 #include <cmath>
-#include <cstdlib>
-#include <sstream>
 #include <string>
 #include <utility>
 
@@ -92,7 +90,7 @@ std::pair<G4double, G4double> MeasuredAbsRangeOrUnset(const MaterialProfile* pro
 }
 }  // namespace
 
-RunAction::RunAction() {
+RunAction::RunAction(PrimaryGeneratorAction* generator) : fGenerator(generator) {
   auto* am = G4AnalysisManager::Instance();
   am->SetVerboseLevel(0);
   am->SetNtupleMerging(true);
@@ -547,29 +545,27 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
       G4RunManager::GetRunManager()->GetUserDetectorConstruction());
   auto* am = G4AnalysisManager::Instance();
 
-  const auto* gen = dynamic_cast<const PrimaryGeneratorAction*>(
-      G4RunManager::GetRunManager()->GetUserPrimaryGeneratorAction());
+  auto* gen = fGenerator;
   const G4bool usesCRY = gen ? gen->GetGeneratorMode() == "CRY"
                              : G4Threading::IsMasterThread() && CherenkovMetadata::MasterUsesCRY;
   if (det && usesCRY) {
-    std::istringstream config(gen ? std::string(gen->GetCRYConfigString())
-                                 : CherenkovMetadata::MasterCRYConfig);
-    std::string subbox;
-    for (std::string key, value; config >> key >> value;) {
-      if (key == "subboxLength") subbox = value;
+    const auto config = CherenkovMetadata::CRYConfig;
+    if (!config) {
+      G4Exception("RunAction::BeginOfRunAction", "CRYNotInitialized", FatalException,
+                  "Set a valid CRY configuration with /CRY/input and /CRY/update, or /CRY/file.");
+      return;
     }
-    if (!subbox.empty()) {
-      const G4double halfSubbox = 0.5 * std::atof(subbox.c_str()) * m;
-      const auto worldHalf = det->GetWorldHalfSize();
-      if (!std::isfinite(halfSubbox) || halfSubbox <= 0.0 ||
-          halfSubbox >= worldHalf.x() || halfSubbox >= worldHalf.z() ||
-          std::abs(det->GetGunPosY()) >= worldHalf.y()) {
-        G4Exception("RunAction::BeginOfRunAction", "CRYSubboxExceedsWorld", FatalException,
-                    "CRY requires a positive subboxLength and a source plane strictly inside World. "
-                    "Increase /detector/worldMinHalfSize or reduce subboxLength.");
-        return;
-      }
+    const G4double halfSubbox = (0.5 * m) * config->subboxLengthM;
+    const auto worldHalf = det->GetWorldHalfSize();
+    if (!std::isfinite(halfSubbox) || halfSubbox <= 0.0 ||
+        halfSubbox >= worldHalf.x() || halfSubbox >= worldHalf.z() ||
+        std::abs(det->GetGunPosY()) >= worldHalf.y()) {
+      G4Exception("RunAction::BeginOfRunAction", "CRYSubboxExceedsWorld", FatalException,
+                  "CRY requires a positive subboxLength and a source plane strictly inside World. "
+                  "Increase /detector/worldMinHalfSize or reduce subboxLength.");
+      return;
     }
+    if (gen) gen->ConfigureCRY(config);
   }
 
   if (det) {
@@ -691,7 +687,7 @@ void RunAction::BeginOfRunAction(const G4Run* run) {
 
   am->FillNtupleSColumn(kRunConfig,62,"general-v1.12");
   am->FillNtupleIColumn(kRunConfig,63,nThreads);
-  am->FillNtupleSColumn(kRunConfig,64,"CLHEP::RanecuEngine");
+  am->FillNtupleSColumn(kRunConfig,64,G4Random::getTheEngine()->name());
   am->FillNtupleSColumn(kRunConfig,65,"1.7");
   am->FillNtupleFColumn(kRunConfig,66,defaultCut >= 0.0 ? defaultCut/mm : -1.0);
   am->FillNtupleIColumn(kRunConfig,67,optical->GetProcessActivation("Cerenkov") ? 1 : 0);
@@ -848,8 +844,7 @@ void RunAction::EndOfRunAction(const G4Run* run) {
       !G4Threading::IsMultithreadedApplication() || !IsMaster();
 
   if (eventProcessingInstance) {
-    const auto* gen = dynamic_cast<const PrimaryGeneratorAction*>(
-        G4RunManager::GetRunManager()->GetUserPrimaryGeneratorAction());
+    const auto* gen = fGenerator;
     if (gen && gen->GetGeneratorMode() == "CRY") {
       const G4double elapsed = gen->GetCRYTimeSimulated() - fCRYTimeStart_s;
       if (elapsed >= 0.0) fCRYSimulatedTime_s += elapsed;

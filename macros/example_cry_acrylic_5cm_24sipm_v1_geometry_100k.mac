@@ -30,7 +30,7 @@
 /trigger/coincidenceWindow 100 ns
 /trigger/pulseTimeMode firstDeposit
 
-/output/fileName cry_acrylic_5cm_24sipm_triggered
+/output/fileName cry_acrylic_5cm_24sipm_v1_geometry_100k
 /output/eventMode triggered
 /output/incidentDetail minimal
 /output/photonBirthDetail basic
